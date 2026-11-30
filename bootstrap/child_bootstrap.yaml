@@ -87,6 +87,40 @@ Resources:
         - Key: DeploymentMode
           Value: child
 
+  # Permissions boundary for IAM Identity Center permission sets that reference the cost-limit block
+  # policy. The enforcer rewrites the block policy's content, so whoever can change the enforcer can
+  # change that content. With this boundary on the permission set, nothing in the block policy (or any
+  # other attached policy) can grant more than Bedrock inference in this account. Created here so the
+  # deploy role and the enforcer role have no permissions on it.
+  UserPermissionsBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub ${ResourceNamePrefix}-bedrock-user-boundary
+      Description: Permissions boundary for Bedrock users. Caps permission sets at Bedrock inference in this account.
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: InvokeModelsInThisAccount
+            Effect: Allow
+            Action:
+              - bedrock:InvokeModel
+              - bedrock:InvokeModelWithResponseStream
+            Resource:
+              - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:application-inference-profile/*
+              - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*
+              - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:project/*
+              - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/*
+          - Sid: ReadInferenceProfiles
+            Effect: Allow
+            Action: bedrock:GetInferenceProfile
+            Resource:
+              - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:application-inference-profile/*
+              - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*
+          - Sid: ListInferenceProfiles
+            Effect: Allow
+            Action: bedrock:ListInferenceProfiles
+            Resource: '*'
+
   ChildDeploymentPolicy:
     Type: AWS::IAM::Policy
     Properties:
@@ -269,3 +303,7 @@ Outputs:
   CostEnforcerRoleArn:
     Description: IAM role ARN to set as cost_enforcer_role_arn for child deployments that set pricing.
     Value: !GetAtt CostEnforcerRole.Arn
+
+  UserPermissionsBoundaryName:
+    Description: Customer managed policy name (path /) to set as the PermissionsBoundary of every permission set that references the cost-limit block policy.
+    Value: !Sub ${ResourceNamePrefix}-bedrock-user-boundary

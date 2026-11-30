@@ -158,9 +158,11 @@ tracked, then `daily_cost_alert_usd` and/or `daily_cost_limit_usd`. See
 3. Attach the block policy. Add `terraform output -raw cost_limit_block_policy_name`
    as a customer managed policy (path `/`) to each IAM Identity Center permission
    set that can invoke the profiles. Create the policy in every account the
-   permission set is provisioned to before referencing it, and give the
-   permission set a permissions boundary first (see "Attach the block policy" in
-   the README): the enforcer rewrites this policy's content.
+   permission set is provisioned to before referencing it. First set the
+   bootstrap's `UserPermissionsBoundaryName` policy as the permission set's
+   permissions boundary (see "Attach the block policy" in the README): the
+   enforcer rewrites the block policy's content, and the boundary caps what it
+   can ever grant.
 4. Confirm the alarm email subscription, then run section H of
    [`docs/live-acceptance-checklist.md`](docs/live-acceptance-checklist.md).
 
