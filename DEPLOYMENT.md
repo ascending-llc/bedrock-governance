@@ -153,16 +153,18 @@ tracked, then `daily_cost_alert_usd` and/or `daily_cost_limit_usd`. See
    EventBridge, Logs and IAM policy permissions it needs. Set
    `cost_enforcer_role_arn` in the child tfvars to the stack's
    `CostEnforcerRoleArn` output.
-2. Apply the child state. Consider `enforce_daily_cost_limits = false` first to
-   watch the alarms without blocking anyone.
-3. Attach the block policy. Add `terraform output -raw cost_limit_block_policy_name`
-   as a customer managed policy (path `/`) to each IAM Identity Center permission
-   set that can invoke the profiles. Create the policy in every account the
-   permission set is provisioned to before referencing it. First set the
-   bootstrap's `UserPermissionsBoundaryName` policy as the permission set's
-   permissions boundary (see "Attach the block policy" in the README): the
-   enforcer rewrites the block policy's content, and the boundary caps what it
-   can ever grant.
+2. Apply the child state with `enforce_daily_cost_limits = false`. In v2.0.0
+   the enforcer estimates and alerts only; it cannot block (see "Daily cost
+   limits" in the README). Confirm the `...-enforcer-not-running` alarm goes to OK
+   after the first runs.
+3. Attach the block policy, only once blocking is available (not in v2.0.0).
+   Use dedicated, Bedrock-only permission sets: first set the bootstrap's
+   `UserPermissionsBoundaryName` policy as the permission set's permissions
+   boundary, then add `terraform output -raw cost_limit_block_policy_name` as a
+   customer managed policy (path `/`). The boundary limits everything the
+   permission set can do, so never apply it to a broad set (Admin, PowerUser,
+   developer sets). Create both policies in every account the permission set is
+   provisioned to before referencing them.
 4. Confirm the alarm email subscription, then run section H of
    [`docs/live-acceptance-checklist.md`](docs/live-acceptance-checklist.md).
 

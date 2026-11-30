@@ -84,7 +84,7 @@ output "audit_log_expiration_days" {
 }
 
 output "cost_limit_block_policy_arn" {
-  description = "ARN of the managed policy the cost enforcer rewrites to deny profiles over their daily limit. Null when no profile sets daily_cost_limit_usd."
+  description = "ARN of the managed policy that denies invoking profiles over their daily limit (blocking is not active in v2.0.0; see README). Null when no profile sets daily_cost_limit_usd."
   value       = module.bedrock_governance.cost_limit_block_policy_arn
 }
 

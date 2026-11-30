@@ -70,14 +70,15 @@ Resources:
                 Condition:
                   StringEquals:
                     cloudwatch:namespace: BedrockGovernance
-              - Sid: ManageCostLimitBlockPolicy
+              # Read-only: v2.0.0 estimates cost and alerts but cannot block. Blocking will move to a
+              # fixed tag-based deny (the enforcer will only tag profiles), so this role is never given
+              # permission to write IAM policy content.
+              - Sid: ReadCostLimitBlockPolicy
                 Effect: Allow
                 Action:
                   - iam:GetPolicy
                   - iam:GetPolicyVersion
                   - iam:ListPolicyVersions
-                  - iam:CreatePolicyVersion
-                  - iam:DeletePolicyVersion
                 Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${ResourceNamePrefix}-bedrock-cost-limit-block
       Tags:
         - Key: Project
@@ -87,11 +88,11 @@ Resources:
         - Key: DeploymentMode
           Value: child
 
-  # Permissions boundary for IAM Identity Center permission sets that reference the cost-limit block
-  # policy. The enforcer rewrites the block policy's content, so whoever can change the enforcer can
-  # change that content. With this boundary on the permission set, nothing in the block policy (or any
-  # other attached policy) can grant more than Bedrock inference in this account. Created here so the
-  # deploy role and the enforcer role have no permissions on it.
+  # Permissions boundary for dedicated, Bedrock-only IAM Identity Center permission sets (defense in
+  # depth). With it on the permission set, no attached policy, including the cost-limit block policy,
+  # can grant more than Bedrock inference in this account. It caps everything the set can do, so never
+  # put it on a broad permission set. Created here so the deploy role and the enforcer role have no
+  # permissions on it.
   UserPermissionsBoundary:
     Type: AWS::IAM::ManagedPolicy
     Properties:
@@ -289,7 +290,6 @@ Resources:
               - iam:GetPolicy
               - iam:GetPolicyVersion
               - iam:ListPolicyVersions
-              - iam:DeletePolicyVersion
               - iam:ListEntitiesForPolicy
               - iam:TagPolicy
               - iam:UntagPolicy

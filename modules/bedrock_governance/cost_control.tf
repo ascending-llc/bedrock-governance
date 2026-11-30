@@ -55,7 +55,8 @@ locals {
   } : null
 }
 
-# Managed policy whose content the enforcer rewrites. Terraform owns its existence only.
+# Managed deny policy referenced from Bedrock-only permission sets once blocking is available.
+# Terraform owns its existence; the enforcer can read it but (since v2.0.0) cannot change it.
 resource "aws_iam_policy" "cost_limit_block" {
   count = local.cost_limit_enabled ? 1 : 0
 
@@ -97,7 +98,8 @@ data "archive_file" "cost_enforcer" {
 # var.cost_enforcer_role_arn, so the Terraform deploy role never needs IAM role write access.
 # The role must allow: logs:CreateLogStream/PutLogEvents on this log group, cloudwatch:GetMetricData,
 # cloudwatch:PutMetricData in the "BedrockGovernance" namespace, and iam:GetPolicy/GetPolicyVersion/
-# ListPolicyVersions/CreatePolicyVersion/DeletePolicyVersion on the cost-limit block policy.
+# ListPolicyVersions on the cost-limit block policy. The bootstrap role deliberately has no
+# iam:CreatePolicyVersion, so the enforcer cannot block profiles yet (see README "Daily cost limits").
 
 resource "aws_cloudwatch_log_group" "cost_enforcer" {
   count = local.cost_control_enabled ? 1 : 0
@@ -198,6 +200,28 @@ resource "aws_cloudwatch_metric_alarm" "cost_limit" {
 }
 
 # Enforcement fails open if the Lambda cannot run, so surface its failures.
+# Fires when the enforcer has not run for two schedule intervals (rule disabled, target or permission
+# missing, function deleted). The errors alarm cannot see this: no invocations means no Errors data.
+resource "aws_cloudwatch_metric_alarm" "cost_enforcer_heartbeat" {
+  count = local.cost_control_enabled ? 1 : 0
+
+  alarm_name          = "${var.resource_name_prefix}-bedrock-cost-limit-enforcer-not-running"
+  alarm_description   = "The Bedrock cost limit enforcer has not run for two schedule intervals; cost metrics and alerts are stale."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Invocations"
+  dimensions          = { FunctionName = aws_lambda_function.cost_enforcer[0].function_name }
+  statistic           = "Sum"
+  period              = max(900, var.cost_check_interval_minutes * 60 * 2)
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "breaching"
+  alarm_actions       = local.anomaly_notification_topic_arn != null ? [local.anomaly_notification_topic_arn] : []
+  ok_actions          = local.anomaly_notification_topic_arn != null ? [local.anomaly_notification_topic_arn] : []
+
+  tags = local.common_tags
+}
+
 resource "aws_cloudwatch_metric_alarm" "cost_enforcer_errors" {
   count = local.cost_control_enabled ? 1 : 0
 
