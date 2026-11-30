@@ -259,8 +259,24 @@ variable "cost_check_interval_minutes" {
   }
 }
 
-variable "cost_limit_block_policy_role_names" {
-  description = "Names of IAM roles to attach the cost-limit block policy to. Leave empty when the policy is referenced from IAM Identity Center permission sets as a customer managed policy instead."
-  type        = list(string)
-  default     = []
+variable "cost_enforcer_role_arn" {
+  description = "ARN of the cost enforcer Lambda execution role, created by bootstrap/child_bootstrap.yaml (CostEnforcerRoleArn output). Required in child mode when any model_sources entry sets pricing."
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.cost_enforcer_role_arn == null || (
+      can(regex("^arn:aws[^:]*:iam::[0-9]{12}:role/", var.cost_enforcer_role_arn)) &&
+      endswith(var.cost_enforcer_role_arn, ":role/${var.resource_name_prefix}-bedrock-cost-limit-enforcer")
+    )
+    error_message = "cost_enforcer_role_arn must be the role <resource_name_prefix>-bedrock-cost-limit-enforcer, as created by child_bootstrap.yaml with ResourceNamePrefix equal to resource_name_prefix."
+  }
+
+  validation {
+    condition = var.cost_enforcer_role_arn != null || var.deployment_mode != "child" || alltrue([
+      for m in var.model_sources : m.pricing == null
+    ])
+    error_message = "Profiles with pricing need cost_enforcer_role_arn: the CostEnforcerRoleArn output of bootstrap/child_bootstrap.yaml."
+  }
 }
+

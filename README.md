@@ -94,9 +94,13 @@ model_sources = [
 ]
 ```
 
-Related variables: `cost_alert_threshold_percent`, `enforce_daily_cost_limits` (set `false` for a dry run that alarms but does not block), `cost_check_interval_minutes`, `cost_limit_block_policy_role_names`.
+Related variables: `cost_enforcer_role_arn` (required, see below), `cost_alert_threshold_percent`, `enforce_daily_cost_limits` (set `false` for a dry run that alarms but does not block), `cost_check_interval_minutes`.
 
-**Attach the block policy.** Terraform creates the policy but does not know your principals. Either reference `cost_limit_block_policy_name` as a customer managed policy (path `/`) in each IAM Identity Center permission set that can invoke the profiles (the policy must exist in every account the permission set is provisioned to), or list non-SSO role names in `cost_limit_block_policy_role_names`. Without an attachment the limit alerts but blocks no one.
+**Enforcer role.** The Lambda's execution role is created by `bootstrap/child_bootstrap.yaml` (`CostEnforcerRole`, named `<ResourceNamePrefix>-bedrock-cost-limit-enforcer`), not by Terraform. Set `cost_enforcer_role_arn` to the stack's `CostEnforcerRoleArn` output. This keeps IAM role creation in CloudFormation, so the Terraform deploy role has no IAM role write permissions and organizations whose SCPs restrict IAM changes to CloudFormation need no exemption for it.
+
+**Attach the block policy.** Terraform creates the policy but does not know your principals. Either reference `cost_limit_block_policy_name` as a customer managed policy (path `/`) in each IAM Identity Center permission set that can invoke the profiles (the policy must exist in every account the permission set is provisioned to). Terraform does not attach it: that would need `iam:AttachRolePolicy` on the deploy role, which reopens a privilege-escalation path. Without an attachment the limit alerts but blocks no one.
+
+**Before attaching it, constrain it.** The enforcer role can rewrite the block policy's content (that is how blocking works), so anyone able to change the enforcer Lambda's code controls what the policy grants. Give each permission set that references it a permissions boundary (created outside this deploy role) that allows only what the permission set needs, so the block policy can only ever narrow access.
 
 **Limits to understand before relying on it:**
 
@@ -104,7 +108,7 @@ Related variables: `cost_alert_threshold_percent`, `enforce_daily_cost_limits` (
 - Long-context or other tiered price surcharges are not modelled; configure prices that cover your usage pattern or set the limit with margin.
 - If the Lambda cannot run, enforcement fails open. The `...-bedrock-cost-limit-enforcer-errors` alarm reports this.
 - Only AIP traffic is tracked. Codex and ChatGPT Desktop use Runtime system profiles; attribute their usage by role session in CloudTrail.
-- The deploy role needs Lambda, EventBridge, CloudWatch Logs and scoped IAM permissions; `bootstrap/child_bootstrap.yaml` includes them.
+- The deploy role needs Lambda, EventBridge, CloudWatch Logs and scoped IAM policy permissions, and the enforcer role must exist; `bootstrap/child_bootstrap.yaml` provides both.
 
 ## Repository layout
 

@@ -70,12 +70,10 @@ resource "aws_iam_policy" "cost_limit_block" {
   tags = local.common_tags
 }
 
-resource "aws_iam_role_policy_attachment" "cost_limit_block" {
-  for_each = local.cost_limit_enabled ? toset(var.cost_limit_block_policy_role_names) : toset([])
-
-  role       = each.value
-  policy_arn = aws_iam_policy.cost_limit_block[0].arn
-}
+# The block policy is not attached by Terraform. Reference it by name (cost_limit_block_policy_name
+# output) as a customer managed policy in the IAM Identity Center permission sets that can invoke the
+# profiles. Attaching from the deploy role would need iam:AttachRolePolicy, which reopens a
+# privilege-escalation path, so the module no longer offers it.
 
 data "archive_file" "cost_enforcer" {
   count = local.cost_control_enabled ? 1 : 0
@@ -94,72 +92,12 @@ data "archive_file" "cost_enforcer" {
   }
 }
 
-resource "aws_iam_role" "cost_enforcer" {
-  count = local.cost_control_enabled ? 1 : 0
-
-  name = local.cost_enforcer_name
-
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect    = "Allow"
-        Action    = "sts:AssumeRole"
-        Principal = { Service = "lambda.amazonaws.com" }
-        Condition = { StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id } }
-      }
-    ]
-  })
-
-  tags = local.common_tags
-}
-
-resource "aws_iam_role_policy" "cost_enforcer" {
-  count = local.cost_control_enabled ? 1 : 0
-
-  name = "cost-limit-enforcer"
-  role = aws_iam_role.cost_enforcer[0].id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = concat([
-      {
-        Sid      = "WriteLogs"
-        Effect   = "Allow"
-        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource = "${aws_cloudwatch_log_group.cost_enforcer[0].arn}:*"
-      },
-      {
-        Sid      = "ReadBedrockTokenMetrics"
-        Effect   = "Allow"
-        Action   = ["cloudwatch:GetMetricData"]
-        Resource = "*"
-      },
-      {
-        Sid      = "PublishCostMetrics"
-        Effect   = "Allow"
-        Action   = ["cloudwatch:PutMetricData"]
-        Resource = "*"
-        Condition = {
-          StringEquals = { "cloudwatch:namespace" = local.cost_metric_namespace }
-        }
-      }
-      ], local.cost_limit_enabled ? [
-      {
-        Sid    = "ManageCostLimitBlockPolicy"
-        Effect = "Allow"
-        Action = [
-          "iam:GetPolicy",
-          "iam:GetPolicyVersion",
-          "iam:ListPolicyVersions",
-          "iam:CreatePolicyVersion",
-          "iam:DeletePolicyVersion"
-        ]
-        Resource = aws_iam_policy.cost_limit_block[0].arn
-      }
-    ] : [])
-  })
-}
+# The enforcer's execution role is not created here. It comes from the child bootstrap
+# CloudFormation stack (bootstrap/child_bootstrap.yaml, CostEnforcerRole) and is passed in as
+# var.cost_enforcer_role_arn, so the Terraform deploy role never needs IAM role write access.
+# The role must allow: logs:CreateLogStream/PutLogEvents on this log group, cloudwatch:GetMetricData,
+# cloudwatch:PutMetricData in the "BedrockGovernance" namespace, and iam:GetPolicy/GetPolicyVersion/
+# ListPolicyVersions/CreatePolicyVersion/DeletePolicyVersion on the cost-limit block policy.
 
 resource "aws_cloudwatch_log_group" "cost_enforcer" {
   count = local.cost_control_enabled ? 1 : 0
@@ -175,7 +113,7 @@ resource "aws_lambda_function" "cost_enforcer" {
 
   function_name    = local.cost_enforcer_name
   description      = "Estimates per-AIP daily Bedrock cost, publishes cost metrics and blocks profiles over their daily limit."
-  role             = aws_iam_role.cost_enforcer[0].arn
+  role             = var.cost_enforcer_role_arn
   runtime          = "python3.13"
   handler          = "cost_limit_enforcer.handler"
   timeout          = 60
@@ -183,7 +121,7 @@ resource "aws_lambda_function" "cost_enforcer" {
   filename         = data.archive_file.cost_enforcer[0].output_path
   source_code_hash = data.archive_file.cost_enforcer[0].output_base64sha256
 
-  depends_on = [aws_cloudwatch_log_group.cost_enforcer, aws_iam_role_policy.cost_enforcer]
+  depends_on = [aws_cloudwatch_log_group.cost_enforcer]
 
   tags = local.common_tags
 }

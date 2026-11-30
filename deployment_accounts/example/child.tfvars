@@ -8,6 +8,10 @@ deployment_mode      = "child"
 # ChildDeployRoleArn output from child_bootstrap.yaml CloudFormation stack
 deploy_role_arn = "arn:aws:iam::<CHILD_ACCOUNT_ID>:role/BedrockGovernanceDeployer"
 
+# CostEnforcerRoleArn output from the same stack. Required when any model_sources entry sets pricing.
+# Run the bootstrap with ResourceNamePrefix equal to resource_name_prefix above.
+cost_enforcer_role_arn = "arn:aws:iam::<CHILD_ACCOUNT_ID>:role/<RESOURCE_NAME_PREFIX>-bedrock-cost-limit-enforcer"
+
 # Optional — if set, creates an SNS topic and email subscription for anomaly alarm notifications.
 # After apply, check your inbox and confirm the subscription before alerts will be delivered.
 alarm_email = "<ALERT_EMAIL_ADDRESS>"
