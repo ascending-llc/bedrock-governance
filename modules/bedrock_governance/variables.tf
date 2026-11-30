@@ -253,9 +253,9 @@ variable "cost_alert_threshold_percent" {
 }
 
 variable "enforce_daily_cost_limits" {
-  description = "When true (default), profiles that reach daily_cost_limit_usd are denied through the cost-limit block policy. When false the limit is only reported (CostLimitBlocked metric and alarm), which is useful as a dry run."
+  description = "Keep false (default) in v2.0.0: the limit is only reported (CostLimitBlocked metric and limit alarm). Blocking is not available in v2.0.0; the enforcer role cannot write the block policy, so true makes the enforcer fail with AccessDenied once a profile is over its limit."
   type        = bool
-  default     = true
+  default     = false
 }
 
 variable "cost_check_interval_minutes" {

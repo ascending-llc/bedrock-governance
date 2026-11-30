@@ -45,7 +45,7 @@ Required: `resource_name_prefix`, `deployment_mode`, `scp_target_ids` (use `[]` 
 | `enable_bedrock_mantle_data_events` | child | `false` | Also record `bedrock-mantle` project events (Codex). |
 | `approved_codex_inference_profile_arns`, `approved_codex_project_arns` | child | `[]` | Included in the generated Identity Center policy. |
 | `cost_alert_threshold_percent` | child | `80` | Alert percentage of each daily limit. |
-| `enforce_daily_cost_limits` | child | `true` | `false` reports limit breaches without blocking. |
+| `enforce_daily_cost_limits` | child | `false` | Keep `false` in v2.0.0: limit breaches are reported only; blocking is not available. |
 | `cost_check_interval_minutes` | child | `5` | Cost enforcer schedule. |
 | `cost_enforcer_role_arn` | child | none | `CostEnforcerRoleArn` from the child bootstrap. Required when any profile sets `pricing`. |
 | `scp_target_ids` | management | none | Account or OU IDs the SCP attaches to. |

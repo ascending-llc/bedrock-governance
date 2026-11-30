@@ -30,7 +30,7 @@ locals {
         Sid    = "NoProfilesBlocked"
         Effect = "Deny"
         Action = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
-        # Valid but unmatched; the enforcer replaces the policy with real deny statements while a profile is over its limit.
+        # Valid but unmatched placeholder. Blocking is not active in v2.0.0 (see README "Daily cost limits").
         Resource = ["arn:${data.aws_partition.current.partition}:bedrock:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:application-inference-profile/none-blocked"]
       }
     ]
@@ -114,7 +114,7 @@ resource "aws_lambda_function" "cost_enforcer" {
   count = local.cost_control_enabled ? 1 : 0
 
   function_name    = local.cost_enforcer_name
-  description      = "Estimates per-AIP daily Bedrock cost, publishes cost metrics and blocks profiles over their daily limit."
+  description      = "Estimates per-AIP daily Bedrock cost and publishes cost metrics for the cost alarms."
   role             = var.cost_enforcer_role_arn
   runtime          = "python3.13"
   handler          = "cost_limit_enforcer.handler"
@@ -199,7 +199,6 @@ resource "aws_cloudwatch_metric_alarm" "cost_limit" {
   tags = merge(local.common_tags, { Model = each.value.name }, each.value.team != null ? { Team = each.value.team } : {})
 }
 
-# Enforcement fails open if the Lambda cannot run, so surface its failures.
 # Fires when the enforcer has not run for two schedule intervals (rule disabled, target or permission
 # missing, function deleted). The errors alarm cannot see this: no invocations means no Errors data.
 resource "aws_cloudwatch_metric_alarm" "cost_enforcer_heartbeat" {
@@ -222,6 +221,7 @@ resource "aws_cloudwatch_metric_alarm" "cost_enforcer_heartbeat" {
   tags = local.common_tags
 }
 
+# Surface enforcer failures: cost metrics and alerts go stale while it fails.
 resource "aws_cloudwatch_metric_alarm" "cost_enforcer_errors" {
   count = local.cost_control_enabled ? 1 : 0
 

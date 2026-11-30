@@ -11,7 +11,7 @@ Clients such as Claude Desktop, Claude Code, ChatGPT Desktop and Codex send infe
 | **AIP Provisioning** | One Terraform-managed Application Inference Profile per model (and per team, if you want team-level attribution). Usage and cost attach to a named, tagged resource. |
 | **Access Control (SCP)** | Strict mode allows only explicitly approved AIP ARNs and denies direct foundation-model invocations. A legacy compatibility mode retains same-account AIP wildcard behavior. Optional break-glass principals are exempted, and an optional statement denies `bedrock-mantle:CreateInference`. |
 | **Daily Cost Limit per AIP** | Set a USD limit per profile (for example `$50` per day). A scheduled Lambda estimates each profile's spend from its CloudWatch token metrics and, when the limit is reached, denies invocation of that profile until the UTC day rolls over or the limit is raised. See [Daily cost limits](#daily-cost-limits). |
-| **Daily Cost Alerts per AIP** | A CloudWatch alarm per profile fires when its estimated daily cost reaches an explicit USD threshold, or a percentage of its limit (80% by default). A second alarm reports when a profile is blocked. |
+| **Daily Cost Alerts per AIP** | A CloudWatch alarm per profile fires when its estimated daily cost reaches an explicit USD threshold, or a percentage of its limit (80% by default). A second alarm reports when a profile reaches its limit (blocking is not active in v2.0.0). |
 | **Per-Model Anomaly Detection** | CloudWatch anomaly alarms on input and output token usage per AIP. Alerts when usage deviates from learned baselines. |
 | **Alarm Delivery** | Configure an email-to-SNS subscription or an existing SNS topic ARN. POCs can require exactly one notification target. All anomaly, cost and enforcer-failure alarms use the same target. |
 | **Audit-Ready Logs** | Multi-region CloudTrail trail captures Bedrock `InvokeModel`/`Converse` management events and async or bidirectional data events (optionally `bedrock-mantle` project events for Codex). Logs are encrypted, versioned, and retained in S3 (30 days by default, configurable). |
@@ -40,7 +40,7 @@ Child Account
 │   ├── EventBridge schedule → Lambda cost enforcer
 │   ├── Custom metrics: EstimatedDailyCostUSD, CostLimitBlocked
 │   ├── Alarms: daily cost alert, daily cost limit reached, enforcer errors
-│   └── Managed deny policy "<prefix>-bedrock-cost-limit-block" (rewritten by the Lambda)
+│   └── Managed deny policy "<prefix>-bedrock-cost-limit-block" (placeholder; blocking not active in v2.0.0)
 └── CloudTrail → S3 Audit Bucket
     └── Events: Management + Bedrock Model + Async Invocations
 ```
@@ -56,7 +56,7 @@ Client settings choose the route; only AWS-side controls are authorization bound
 | Claude Code `availableModels`, `requirements.toml` | Client managed settings ([coding-agent-3p](https://github.com/ascending-llc/coding-agent-3p)) | No | Choose the route and defaults; not a model allowlist. |
 | IAM permission set (generated policy) | AWS IAM Identity Center | Yes | Authorizes which profiles and models a person may invoke. |
 | Service control policy | AWS Organizations | Yes | Denies direct foundation-model calls and non-approved profiles. |
-| Cost-limit block policy | IAM (customer managed policy) | Yes | Denies a profile after its estimated daily cost reaches its limit. Applies only to roles it is attached to. |
+| Cost-limit block policy | IAM (customer managed policy) | Not in v2.0.0 | Will deny a profile after its estimated daily cost reaches its limit, once blocking is available. Applies only to roles it is attached to. |
 | CloudTrail | AWS account | Audit | Records who called what; does not block. |
 | Anomaly, cost-alert and cost-limit alarms | AWS account | Alert | Notify on unusual usage or on reaching a cost threshold. |
 
@@ -96,7 +96,7 @@ model_sources = [
 ]
 ```
 
-Related variables: `cost_enforcer_role_arn` (required, see below), `cost_alert_threshold_percent`, `enforce_daily_cost_limits` (set `false` for a dry run that alarms but does not block), `cost_check_interval_minutes`.
+Related variables: `cost_enforcer_role_arn` (required, see below), `cost_alert_threshold_percent`, `enforce_daily_cost_limits` (default `false`; keep it `false` in v2.0.0), `cost_check_interval_minutes`.
 
 **Enforcer role.** The Lambda's execution role is created by `bootstrap/child_bootstrap.yaml` (`CostEnforcerRole`, named `<ResourceNamePrefix>-bedrock-cost-limit-enforcer`), not by Terraform. Set `cost_enforcer_role_arn` to the stack's `CostEnforcerRoleArn` output. This keeps IAM role creation in CloudFormation, so the Terraform deploy role has no IAM role write permissions and organizations whose SCPs restrict IAM changes to CloudFormation need no exemption for it.
 
@@ -108,9 +108,9 @@ Related variables: `cost_enforcer_role_arn` (required, see below), `cost_alert_t
 
 **Limits to understand before relying on it:**
 
-- It is an estimate from CloudWatch token metrics at the prices you configure, not billing data. Metrics lag by a few minutes and the check runs on a schedule, so spend can exceed the limit before the block lands.
+- It is an estimate from CloudWatch token metrics at the prices you configure, not billing data. Metrics lag by a few minutes and the check runs on a schedule, so spend can exceed the limit before an alert fires (or, once blocking is available, before the block lands).
 - Long-context or other tiered price surcharges are not modelled; configure prices that cover your usage pattern or set the limit with margin.
-- If the Lambda cannot run, enforcement fails open. The `...-bedrock-cost-limit-enforcer-errors` alarm reports this.
+- If the Lambda cannot run, cost metrics go stale (and, once blocking is available, enforcement fails open). The `...-bedrock-cost-limit-enforcer-errors` alarm reports failed runs and the `...-bedrock-cost-limit-enforcer-not-running` alarm reports missing runs.
 - Only AIP traffic is tracked. Codex and ChatGPT Desktop use Runtime system profiles; attribute their usage by role session in CloudTrail.
 - The deploy role needs Lambda, EventBridge, CloudWatch Logs and scoped IAM policy permissions, and the enforcer role must exist; `bootstrap/child_bootstrap.yaml` provides both.
 

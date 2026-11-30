@@ -89,7 +89,7 @@ output "cost_limit_block_policy_arn" {
 }
 
 output "cost_limit_block_policy_name" {
-  description = "Name of the cost-limit block policy. Reference it (path /) as a customer managed policy in each IAM Identity Center permission set that can invoke the profiles."
+  description = "Name of the cost-limit block policy. Once blocking is available (not in v2.0.0), reference it (path /) as a customer managed policy in dedicated, Bedrock-only permission sets."
   value       = module.bedrock_governance.cost_limit_block_policy_name
 }
 
