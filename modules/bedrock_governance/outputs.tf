@@ -101,6 +101,11 @@ output "cost_enforcer_function_name" {
   value       = try(aws_lambda_function.cost_enforcer[0].function_name, null)
 }
 
+output "cost_enforcer_role_arn" {
+  description = "Execution role the cost limit enforcer Lambda runs as (the bootstrap-created role passed in cost_enforcer_role_arn). Null when no profile sets pricing."
+  value       = try(aws_lambda_function.cost_enforcer[0].role, null)
+}
+
 output "cost_alert_thresholds_usd" {
   description = "Estimated daily cost (USD) at which each profile's cost alert fires."
   value       = { for key, value in local.cost_alert_thresholds : key => value }

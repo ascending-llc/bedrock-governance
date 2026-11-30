@@ -98,6 +98,11 @@ output "cost_enforcer_function_name" {
   value       = module.bedrock_governance.cost_enforcer_function_name
 }
 
+output "cost_enforcer_role_arn" {
+  description = "Execution role the cost limit enforcer Lambda runs as (the bootstrap-created role passed in cost_enforcer_role_arn). Null when no profile sets pricing."
+  value       = module.bedrock_governance.cost_enforcer_role_arn
+}
+
 output "cost_alert_thresholds_usd" {
   description = "Estimated daily cost (USD) at which each profile's cost alert fires."
   value       = module.bedrock_governance.cost_alert_thresholds_usd

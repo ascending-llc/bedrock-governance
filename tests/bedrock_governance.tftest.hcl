@@ -755,7 +755,7 @@ run "cost_limits_and_alerts_are_per_profile" {
   }
 
   assert {
-    condition     = module.bedrock_governance.aws_lambda_function.cost_enforcer[0].role == "arn:aws:iam::123456789012:role/cost-test-bedrock-cost-limit-enforcer"
+    condition     = output.cost_enforcer_role_arn == "arn:aws:iam::123456789012:role/cost-test-bedrock-cost-limit-enforcer"
     error_message = "The enforcer must run as the bootstrap-created role passed in cost_enforcer_role_arn."
   }
 }
@@ -800,6 +800,7 @@ run "cost_control_is_off_without_pricing" {
   assert {
     condition = alltrue([
       output.cost_enforcer_function_name == null,
+      output.cost_enforcer_role_arn == null,
       output.cost_limit_block_policy_arn == null,
       length(output.cost_alert_alarm_names) == 0,
       length(output.cost_limit_alarm_names) == 0
