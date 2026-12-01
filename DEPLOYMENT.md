@@ -60,6 +60,27 @@ same `resource_name_prefix`.
 
 Note the `ChildDeployRoleArn` and `CostEnforcerRoleArn` values from the stack outputs — you will use them in Step 3 (`CostEnforcerRoleArn` only if you set `pricing`).
 
+#### Read-only role for plans (recommended for CI)
+
+If a CI system runs `terraform plan` on pull requests, don't let that job assume the deploy
+role: pull request workflows run code from the PR branch, so anyone who can push a branch could
+act as the deploy role. Set `ReaderTrustedPrincipalArn` to the CI plan role instead, and keep it
+out of `TrustedPrincipalArn`:
+
+```bash
+  --parameter-overrides \
+    RoleName=BedrockGovernanceDeployer \
+    TrustedPrincipalArn='<MANAGEMENT_IAM_ROLE_ARN>,<CI_APPLY_ROLE_ARN>' \
+    ReaderTrustedPrincipalArn='<CI_PLAN_ROLE_ARN>' \
+    ResourceNamePrefix=<RESOURCE_NAME_PREFIX>
+```
+
+The stack then creates `BedrockGovernanceReader` (output `ChildReaderRoleArn`), which can only
+read what the child state refreshes: no S3 object reads, no writes, no `iam:PassRole`. Plan with
+`-var deploy_role_arn=<ChildReaderRoleArn>`. A saved plan keeps that value, so never apply a plan
+made with the reader role; plan again with the deploy role before applying. Leave
+`ReaderTrustedPrincipalArn` empty (the default) and the stack creates no reader role.
+
 ### Organizational Unit (OU) — CloudFormation StackSets
 
 For deployments across many accounts, use a SERVICE_MANAGED StackSet from the management account. This deploys `BedrockGovernanceDeployer` to every account in the OU in one operation, and automatically deploys to any account added to the OU in the future.
