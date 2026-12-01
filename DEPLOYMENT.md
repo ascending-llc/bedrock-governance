@@ -49,10 +49,16 @@ aws cloudformation deploy \
   --capabilities CAPABILITY_NAMED_IAM \
   --parameter-overrides \
     RoleName=BedrockGovernanceDeployer \
-    TrustedPrincipalArn='<MANAGEMENT_IAM_ROLE_ARN>'
+    TrustedPrincipalArn='<MANAGEMENT_IAM_ROLE_ARN>' \
+    ResourceNamePrefix=<RESOURCE_NAME_PREFIX>
 ```
 
-Note the `ChildDeployRoleArn` value from the stack outputs — you will use it in Step 3.
+`ResourceNamePrefix` must equal `resource_name_prefix` in the child tfvars; Terraform
+rejects a `cost_enforcer_role_arn` whose name doesn't match. A StackSet applies one
+`ResourceNamePrefix` to every account in the OU, so all those accounts must use the
+same `resource_name_prefix`.
+
+Note the `ChildDeployRoleArn` and `CostEnforcerRoleArn` values from the stack outputs — you will use them in Step 3 (`CostEnforcerRoleArn` only if you set `pricing`).
 
 ### Organizational Unit (OU) — CloudFormation StackSets
 
@@ -78,6 +84,7 @@ aws cloudformation create-stack-set \
   --auto-deployment Enabled=true,RetainStacksOnAccountRemoval=false \
   --parameters \
     ParameterKey=TrustedPrincipalArn,ParameterValue='<MANAGEMENT_IAM_ROLE_ARN>' \
+    ParameterKey=ResourceNamePrefix,ParameterValue=<RESOURCE_NAME_PREFIX> \
   --region us-east-1
 ```
 
@@ -140,16 +147,24 @@ Set `pricing` (USD per million tokens) on each `model_sources` entry you want
 tracked, then `daily_cost_alert_usd` and/or `daily_cost_limit_usd`. See
 [Daily cost limits](README.md#daily-cost-limits) for behavior and caveats.
 
-1. Re-run `bootstrap/child_bootstrap.yaml` first on existing accounts; the deploy
-   role needs the Lambda, EventBridge, Logs and scoped IAM permissions it now
-   contains.
-2. Apply the child state. Consider `enforce_daily_cost_limits = false` first to
-   watch the alarms without blocking anyone.
-3. Attach the block policy. Add `terraform output -raw cost_limit_block_policy_name`
-   as a customer managed policy (path `/`) to each IAM Identity Center permission
-   set that can invoke the profiles, or set `cost_limit_block_policy_role_names`
-   for non-SSO roles. Create the policy in every account the permission set is
-   provisioned to before referencing it.
+1. Re-run `bootstrap/child_bootstrap.yaml` first on existing accounts, with
+   `ResourceNamePrefix` equal to the tfvars `resource_name_prefix`. It creates the
+   cost enforcer's execution role and gives the deploy role the Lambda,
+   EventBridge, Logs and IAM policy permissions it needs. Set
+   `cost_enforcer_role_arn` in the child tfvars to the stack's
+   `CostEnforcerRoleArn` output.
+2. Apply the child state with `enforce_daily_cost_limits = false`. In v2.0.0
+   the enforcer estimates and alerts only; it cannot block (see "Daily cost
+   limits" in the README). Confirm the `...-enforcer-not-running` alarm goes to OK
+   after the first runs.
+3. Attach the block policy, only once blocking is available (not in v2.0.0).
+   Use dedicated, Bedrock-only permission sets: first set the bootstrap's
+   `UserPermissionsBoundaryName` policy as the permission set's permissions
+   boundary, then add `terraform output -raw cost_limit_block_policy_name` as a
+   customer managed policy (path `/`). The boundary limits everything the
+   permission set can do, so never apply it to a broad set (Admin, PowerUser,
+   developer sets). Create both policies in every account the permission set is
+   provisioned to before referencing them.
 4. Confirm the alarm email subscription, then run section H of
    [`docs/live-acceptance-checklist.md`](docs/live-acceptance-checklist.md).
 

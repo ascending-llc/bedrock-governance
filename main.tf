@@ -22,5 +22,5 @@ module "bedrock_governance" {
   cost_alert_threshold_percent                    = var.cost_alert_threshold_percent
   enforce_daily_cost_limits                       = var.enforce_daily_cost_limits
   cost_check_interval_minutes                     = var.cost_check_interval_minutes
-  cost_limit_block_policy_role_names              = var.cost_limit_block_policy_role_names
+  cost_enforcer_role_arn                          = var.cost_enforcer_role_arn
 }

@@ -11,7 +11,7 @@ Clients such as Claude Desktop, Claude Code, ChatGPT Desktop and Codex send infe
 | **AIP Provisioning** | One Terraform-managed Application Inference Profile per model (and per team, if you want team-level attribution). Usage and cost attach to a named, tagged resource. |
 | **Access Control (SCP)** | Strict mode allows only explicitly approved AIP ARNs and denies direct foundation-model invocations. A legacy compatibility mode retains same-account AIP wildcard behavior. Optional break-glass principals are exempted, and an optional statement denies `bedrock-mantle:CreateInference`. |
 | **Daily Cost Limit per AIP** | Set a USD limit per profile (for example `$50` per day). A scheduled Lambda estimates each profile's spend from its CloudWatch token metrics and, when the limit is reached, denies invocation of that profile until the UTC day rolls over or the limit is raised. See [Daily cost limits](#daily-cost-limits). |
-| **Daily Cost Alerts per AIP** | A CloudWatch alarm per profile fires when its estimated daily cost reaches an explicit USD threshold, or a percentage of its limit (80% by default). A second alarm reports when a profile is blocked. |
+| **Daily Cost Alerts per AIP** | A CloudWatch alarm per profile fires when its estimated daily cost reaches an explicit USD threshold, or a percentage of its limit (80% by default). A second alarm reports when a profile reaches its limit (blocking is not active in v2.0.0). |
 | **Per-Model Anomaly Detection** | CloudWatch anomaly alarms on input and output token usage per AIP. Alerts when usage deviates from learned baselines. |
 | **Alarm Delivery** | Configure an email-to-SNS subscription or an existing SNS topic ARN. POCs can require exactly one notification target. All anomaly, cost and enforcer-failure alarms use the same target. |
 | **Audit-Ready Logs** | Multi-region CloudTrail trail captures Bedrock `InvokeModel`/`Converse` management events and async or bidirectional data events (optionally `bedrock-mantle` project events for Codex). Logs are encrypted, versioned, and retained in S3 (30 days by default, configurable). |
@@ -40,7 +40,7 @@ Child Account
 │   ├── EventBridge schedule → Lambda cost enforcer
 │   ├── Custom metrics: EstimatedDailyCostUSD, CostLimitBlocked
 │   ├── Alarms: daily cost alert, daily cost limit reached, enforcer errors
-│   └── Managed deny policy "<prefix>-bedrock-cost-limit-block" (rewritten by the Lambda)
+│   └── Managed deny policy "<prefix>-bedrock-cost-limit-block" (placeholder; blocking not active in v2.0.0)
 └── CloudTrail → S3 Audit Bucket
     └── Events: Management + Bedrock Model + Async Invocations
 ```
@@ -56,18 +56,20 @@ Client settings choose the route; only AWS-side controls are authorization bound
 | Claude Code `availableModels`, `requirements.toml` | Client managed settings ([coding-agent-3p](https://github.com/ascending-llc/coding-agent-3p)) | No | Choose the route and defaults; not a model allowlist. |
 | IAM permission set (generated policy) | AWS IAM Identity Center | Yes | Authorizes which profiles and models a person may invoke. |
 | Service control policy | AWS Organizations | Yes | Denies direct foundation-model calls and non-approved profiles. |
-| Cost-limit block policy | IAM (customer managed policy) | Yes | Denies a profile after its estimated daily cost reaches its limit. Applies only to roles it is attached to. |
+| Cost-limit block policy | IAM (customer managed policy) | Not in v2.0.0 | Will deny a profile after its estimated daily cost reaches its limit, once blocking is available. Applies only to roles it is attached to. |
 | CloudTrail | AWS account | Audit | Records who called what; does not block. |
 | Anomaly, cost-alert and cost-limit alarms | AWS account | Alert | Notify on unusual usage or on reaching a cost threshold. |
 
 ## Daily cost limits
+
+> **Status in v2.0.0: estimate and alert only.** The enforcer publishes cost metrics and the alert alarms work, but it cannot block profiles: the bootstrap gives its role no permission to write IAM policy content. Keep `enforce_daily_cost_limits = false` (with `true`, a profile over its limit makes the enforcer fail with AccessDenied and fires the errors alarm). Blocking will return in a later release as a fixed deny on application inference profiles tagged `BedrockGovernanceCostBlocked=true`; the enforcer will only add or remove that tag, so it never controls policy content. Until then, don't reference the block policy from any permission set. Steps 4 and 5 below describe that intended behavior.
 
 Bedrock does not emit a spend event per inference profile, so the module estimates cost itself:
 
 1. Each `model_sources` entry that sets `pricing` (USD per million tokens) is tracked.
 2. A Lambda runs every `cost_check_interval_minutes` (default 5). It sums today's (UTC) `InputTokenCount`, `OutputTokenCount`, `CacheReadInputTokenCount` and `CacheWriteInputTokenCount` metrics for the profile and multiplies by the configured prices.
 3. It publishes `EstimatedDailyCostUSD` and `CostLimitBlocked` metrics (namespace `BedrockGovernance`, dimension `ModelId` = profile ID). The cost-alert and limit alarms watch these and notify the configured SNS target.
-4. For profiles with `daily_cost_limit_usd`, the Lambda rewrites the managed policy `<prefix>-bedrock-cost-limit-block` so it denies `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on every profile at or over its limit. IAM evaluates the policy on each request, so active sessions are blocked as well.
+4. *(Not active in v2.0.0; see the status note above.)* For profiles with `daily_cost_limit_usd`, invocation (`bedrock:InvokeModel`, `bedrock:InvokeModelWithResponseStream`) is denied once the profile is at or over its limit. IAM evaluates the deny on each request, so active sessions are blocked as well.
 5. The block is recomputed from today's usage on every run. It lifts automatically after 00:00 UTC, or on the next run after you raise the limit.
 
 ```hcl
@@ -94,17 +96,23 @@ model_sources = [
 ]
 ```
 
-Related variables: `cost_alert_threshold_percent`, `enforce_daily_cost_limits` (set `false` for a dry run that alarms but does not block), `cost_check_interval_minutes`, `cost_limit_block_policy_role_names`.
+Related variables: `cost_enforcer_role_arn` (required, see below), `cost_alert_threshold_percent`, `enforce_daily_cost_limits` (default `false`; keep it `false` in v2.0.0), `cost_check_interval_minutes`.
 
-**Attach the block policy.** Terraform creates the policy but does not know your principals. Either reference `cost_limit_block_policy_name` as a customer managed policy (path `/`) in each IAM Identity Center permission set that can invoke the profiles (the policy must exist in every account the permission set is provisioned to), or list non-SSO role names in `cost_limit_block_policy_role_names`. Without an attachment the limit alerts but blocks no one.
+**Enforcer role.** The Lambda's execution role is created by `bootstrap/child_bootstrap.yaml` (`CostEnforcerRole`, named `<ResourceNamePrefix>-bedrock-cost-limit-enforcer`), not by Terraform. Set `cost_enforcer_role_arn` to the stack's `CostEnforcerRoleArn` output. This keeps IAM role creation in CloudFormation, so the Terraform deploy role has no IAM role write permissions and organizations whose SCPs restrict IAM changes to CloudFormation need no exemption for it.
+
+**Attach the block policy (once blocking is available).** Terraform creates the policy but does not know your principals. Reference `cost_limit_block_policy_name` as a customer managed policy (path `/`) in each IAM Identity Center permission set that can invoke the profiles. The policy must exist in every account the permission set is provisioned to. Terraform does not attach it: that would need `iam:AttachRolePolicy` on the deploy role, which reopens a privilege-escalation path. Without an attachment the limit alerts but blocks no one.
+
+**Use dedicated, Bedrock-only permission sets.** The block policy and the boundary below are meant for permission sets whose only job is Bedrock inference (for example a "Bedrock users" set). A permissions boundary limits **everything** the permission set can do, not just Bedrock: putting it on a broad set (Admin, PowerUser, a developer set that also uses Bedrock) cuts that set down to Bedrock inference and removes its console, CloudWatch and other access. Don't reference the block policy from a broader set unless you accept that.
+
+**Set the boundary first (defense in depth).** The child bootstrap creates `<ResourceNamePrefix>-bedrock-user-boundary` (output `UserPermissionsBoundaryName`), which allows only Bedrock inference and inference-profile reads in that account. Set it as the `PermissionsBoundary` (customer managed policy reference, path `/`) of every permission set that references the block policy, before adding the reference. With the boundary in place the block policy can deny, but can never grant more than Bedrock inference. Neither the deploy role nor the enforcer role can modify the boundary. A permission set with a customer managed boundary fails to provision to any account where that policy doesn't exist, so run the bootstrap in every account the permission set is assigned to first.
 
 **Limits to understand before relying on it:**
 
-- It is an estimate from CloudWatch token metrics at the prices you configure, not billing data. Metrics lag by a few minutes and the check runs on a schedule, so spend can exceed the limit before the block lands.
+- It is an estimate from CloudWatch token metrics at the prices you configure, not billing data. Metrics lag by a few minutes and the check runs on a schedule, so spend can exceed the limit before an alert fires (or, once blocking is available, before the block lands).
 - Long-context or other tiered price surcharges are not modelled; configure prices that cover your usage pattern or set the limit with margin.
-- If the Lambda cannot run, enforcement fails open. The `...-bedrock-cost-limit-enforcer-errors` alarm reports this.
+- If the Lambda cannot run, cost metrics go stale (and, once blocking is available, enforcement fails open). The `...-bedrock-cost-limit-enforcer-errors` alarm reports failed runs and the `...-bedrock-cost-limit-enforcer-not-running` alarm reports missing runs.
 - Only AIP traffic is tracked. Codex and ChatGPT Desktop use Runtime system profiles; attribute their usage by role session in CloudTrail.
-- The deploy role needs Lambda, EventBridge, CloudWatch Logs and scoped IAM permissions; `bootstrap/child_bootstrap.yaml` includes them.
+- The deploy role needs Lambda, EventBridge, CloudWatch Logs and scoped IAM policy permissions, and the enforcer role must exist; `bootstrap/child_bootstrap.yaml` provides both.
 
 ## Repository layout
 

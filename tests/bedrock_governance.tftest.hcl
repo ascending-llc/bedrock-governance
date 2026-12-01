@@ -5,12 +5,6 @@ mock_provider "aws" {
     }
   }
 
-  mock_resource "aws_iam_role" {
-    defaults = {
-      arn = "arn:aws:iam::123456789012:role/mock-role"
-    }
-  }
-
   mock_resource "aws_iam_policy" {
     defaults = {
       arn = "arn:aws:iam::123456789012:policy/mock-policy"
@@ -704,6 +698,7 @@ run "cost_limits_and_alerts_are_per_profile" {
     deployment_mode              = "child"
     alarm_email                  = "ops@example.com"
     cost_alert_threshold_percent = 80
+    cost_enforcer_role_arn       = "arn:aws:iam::123456789012:role/cost-test-bedrock-cost-limit-enforcer"
     model_sources = [
       {
         name                 = "sonnet"
@@ -758,6 +753,11 @@ run "cost_limits_and_alerts_are_per_profile" {
     condition     = output.cost_enforcer_function_name == "cost-test-bedrock-cost-limit-enforcer"
     error_message = "A priced profile must deploy the cost enforcer."
   }
+
+  assert {
+    condition     = output.cost_enforcer_role_arn == "arn:aws:iam::123456789012:role/cost-test-bedrock-cost-limit-enforcer"
+    error_message = "The enforcer must run as the bootstrap-created role passed in cost_enforcer_role_arn."
+  }
 }
 
 run "cost_alert_percent_is_configurable" {
@@ -768,6 +768,7 @@ run "cost_alert_percent_is_configurable" {
     resource_name_prefix         = "cost-test"
     deployment_mode              = "child"
     cost_alert_threshold_percent = 50
+    cost_enforcer_role_arn       = "arn:aws:iam::123456789012:role/cost-test-bedrock-cost-limit-enforcer"
     model_sources = [
       {
         name                 = "sonnet"
@@ -799,6 +800,7 @@ run "cost_control_is_off_without_pricing" {
   assert {
     condition = alltrue([
       output.cost_enforcer_function_name == null,
+      output.cost_enforcer_role_arn == null,
       output.cost_limit_block_policy_arn == null,
       length(output.cost_alert_alarm_names) == 0,
       length(output.cost_limit_alarm_names) == 0
@@ -826,9 +828,10 @@ run "non_positive_cost_limit_is_rejected" {
   command = plan
 
   variables {
-    region               = "us-east-1"
-    resource_name_prefix = "cost-test"
-    deployment_mode      = "child"
+    region                 = "us-east-1"
+    resource_name_prefix   = "cost-test"
+    deployment_mode        = "child"
+    cost_enforcer_role_arn = "arn:aws:iam::123456789012:role/cost-test-bedrock-cost-limit-enforcer"
     model_sources = [
       {
         name                 = "sonnet"
@@ -856,4 +859,56 @@ run "cost_check_interval_is_bounded" {
   }
 
   expect_failures = [var.cost_check_interval_minutes]
+}
+
+run "cost_control_requires_bootstrap_enforcer_role" {
+  command = plan
+
+  variables {
+    region               = "us-east-1"
+    resource_name_prefix = "cost-test"
+    deployment_mode      = "child"
+    model_sources = [
+      {
+        name                 = "sonnet"
+        model_id             = "us.anthropic.claude-sonnet-5-5"
+        pricing              = { input_per_million = 3, output_per_million = 15 }
+        daily_cost_limit_usd = 50
+      }
+    ]
+  }
+
+  expect_failures = [var.cost_enforcer_role_arn]
+}
+
+run "cost_enforcer_role_arn_must_be_the_enforcer_role" {
+  command = plan
+
+  variables {
+    region                 = "us-east-1"
+    resource_name_prefix   = "cost-test"
+    deployment_mode        = "child"
+    cost_enforcer_role_arn = "arn:aws:iam::123456789012:role/AdminRole"
+    model_sources = [
+      { name = "sonnet", model_id = "us.anthropic.claude-sonnet-5-5" }
+    ]
+  }
+
+  expect_failures = [var.cost_enforcer_role_arn]
+}
+
+run "cost_enforcer_role_arn_must_match_prefix" {
+  command = plan
+
+  variables {
+    region                 = "us-east-1"
+    resource_name_prefix   = "cost-test"
+    deployment_mode        = "child"
+    cost_enforcer_role_arn = "arn:aws:iam::123456789012:role/other-prefix-bedrock-cost-limit-enforcer"
+    model_sources = [
+      { name = "sonnet", model_id = "us.anthropic.claude-sonnet-5-5" }
+    ]
+  }
+
+  expect_failures = [var.cost_enforcer_role_arn]
 }

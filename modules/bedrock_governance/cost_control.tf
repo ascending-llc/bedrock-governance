@@ -30,7 +30,7 @@ locals {
         Sid    = "NoProfilesBlocked"
         Effect = "Deny"
         Action = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
-        # Valid but unmatched; the enforcer replaces the policy with real deny statements while a profile is over its limit.
+        # Valid but unmatched placeholder. Blocking is not active in v2.0.0 (see README "Daily cost limits").
         Resource = ["arn:${data.aws_partition.current.partition}:bedrock:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:application-inference-profile/none-blocked"]
       }
     ]
@@ -55,7 +55,8 @@ locals {
   } : null
 }
 
-# Managed policy whose content the enforcer rewrites. Terraform owns its existence only.
+# Managed deny policy referenced from Bedrock-only permission sets once blocking is available.
+# Terraform owns its existence; the enforcer can read it but (since v2.0.0) cannot change it.
 resource "aws_iam_policy" "cost_limit_block" {
   count = local.cost_limit_enabled ? 1 : 0
 
@@ -70,12 +71,10 @@ resource "aws_iam_policy" "cost_limit_block" {
   tags = local.common_tags
 }
 
-resource "aws_iam_role_policy_attachment" "cost_limit_block" {
-  for_each = local.cost_limit_enabled ? toset(var.cost_limit_block_policy_role_names) : toset([])
-
-  role       = each.value
-  policy_arn = aws_iam_policy.cost_limit_block[0].arn
-}
+# The block policy is not attached by Terraform. Reference it by name (cost_limit_block_policy_name
+# output) as a customer managed policy in the IAM Identity Center permission sets that can invoke the
+# profiles. Attaching from the deploy role would need iam:AttachRolePolicy, which reopens a
+# privilege-escalation path, so the module no longer offers it.
 
 data "archive_file" "cost_enforcer" {
   count = local.cost_control_enabled ? 1 : 0
@@ -94,72 +93,13 @@ data "archive_file" "cost_enforcer" {
   }
 }
 
-resource "aws_iam_role" "cost_enforcer" {
-  count = local.cost_control_enabled ? 1 : 0
-
-  name = local.cost_enforcer_name
-
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect    = "Allow"
-        Action    = "sts:AssumeRole"
-        Principal = { Service = "lambda.amazonaws.com" }
-        Condition = { StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id } }
-      }
-    ]
-  })
-
-  tags = local.common_tags
-}
-
-resource "aws_iam_role_policy" "cost_enforcer" {
-  count = local.cost_control_enabled ? 1 : 0
-
-  name = "cost-limit-enforcer"
-  role = aws_iam_role.cost_enforcer[0].id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = concat([
-      {
-        Sid      = "WriteLogs"
-        Effect   = "Allow"
-        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource = "${aws_cloudwatch_log_group.cost_enforcer[0].arn}:*"
-      },
-      {
-        Sid      = "ReadBedrockTokenMetrics"
-        Effect   = "Allow"
-        Action   = ["cloudwatch:GetMetricData"]
-        Resource = "*"
-      },
-      {
-        Sid      = "PublishCostMetrics"
-        Effect   = "Allow"
-        Action   = ["cloudwatch:PutMetricData"]
-        Resource = "*"
-        Condition = {
-          StringEquals = { "cloudwatch:namespace" = local.cost_metric_namespace }
-        }
-      }
-      ], local.cost_limit_enabled ? [
-      {
-        Sid    = "ManageCostLimitBlockPolicy"
-        Effect = "Allow"
-        Action = [
-          "iam:GetPolicy",
-          "iam:GetPolicyVersion",
-          "iam:ListPolicyVersions",
-          "iam:CreatePolicyVersion",
-          "iam:DeletePolicyVersion"
-        ]
-        Resource = aws_iam_policy.cost_limit_block[0].arn
-      }
-    ] : [])
-  })
-}
+# The enforcer's execution role is not created here. It comes from the child bootstrap
+# CloudFormation stack (bootstrap/child_bootstrap.yaml, CostEnforcerRole) and is passed in as
+# var.cost_enforcer_role_arn, so the Terraform deploy role never needs IAM role write access.
+# The role must allow: logs:CreateLogStream/PutLogEvents on this log group, cloudwatch:GetMetricData,
+# cloudwatch:PutMetricData in the "BedrockGovernance" namespace, and iam:GetPolicy/GetPolicyVersion/
+# ListPolicyVersions on the cost-limit block policy. The bootstrap role deliberately has no
+# iam:CreatePolicyVersion, so the enforcer cannot block profiles yet (see README "Daily cost limits").
 
 resource "aws_cloudwatch_log_group" "cost_enforcer" {
   count = local.cost_control_enabled ? 1 : 0
@@ -174,8 +114,8 @@ resource "aws_lambda_function" "cost_enforcer" {
   count = local.cost_control_enabled ? 1 : 0
 
   function_name    = local.cost_enforcer_name
-  description      = "Estimates per-AIP daily Bedrock cost, publishes cost metrics and blocks profiles over their daily limit."
-  role             = aws_iam_role.cost_enforcer[0].arn
+  description      = "Estimates per-AIP daily Bedrock cost and publishes cost metrics for the cost alarms."
+  role             = var.cost_enforcer_role_arn
   runtime          = "python3.13"
   handler          = "cost_limit_enforcer.handler"
   timeout          = 60
@@ -183,7 +123,7 @@ resource "aws_lambda_function" "cost_enforcer" {
   filename         = data.archive_file.cost_enforcer[0].output_path
   source_code_hash = data.archive_file.cost_enforcer[0].output_base64sha256
 
-  depends_on = [aws_cloudwatch_log_group.cost_enforcer, aws_iam_role_policy.cost_enforcer]
+  depends_on = [aws_cloudwatch_log_group.cost_enforcer]
 
   tags = local.common_tags
 }
@@ -259,7 +199,29 @@ resource "aws_cloudwatch_metric_alarm" "cost_limit" {
   tags = merge(local.common_tags, { Model = each.value.name }, each.value.team != null ? { Team = each.value.team } : {})
 }
 
-# Enforcement fails open if the Lambda cannot run, so surface its failures.
+# Fires when the enforcer has not run for two schedule intervals (rule disabled, target or permission
+# missing, function deleted). The errors alarm cannot see this: no invocations means no Errors data.
+resource "aws_cloudwatch_metric_alarm" "cost_enforcer_heartbeat" {
+  count = local.cost_control_enabled ? 1 : 0
+
+  alarm_name          = "${var.resource_name_prefix}-bedrock-cost-limit-enforcer-not-running"
+  alarm_description   = "The Bedrock cost limit enforcer has not run for two schedule intervals; cost metrics and alerts are stale."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Invocations"
+  dimensions          = { FunctionName = aws_lambda_function.cost_enforcer[0].function_name }
+  statistic           = "Sum"
+  period              = max(900, var.cost_check_interval_minutes * 60 * 2)
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "breaching"
+  alarm_actions       = local.anomaly_notification_topic_arn != null ? [local.anomaly_notification_topic_arn] : []
+  ok_actions          = local.anomaly_notification_topic_arn != null ? [local.anomaly_notification_topic_arn] : []
+
+  tags = local.common_tags
+}
+
+# Surface enforcer failures: cost metrics and alerts go stale while it fails.
 resource "aws_cloudwatch_metric_alarm" "cost_enforcer_errors" {
   count = local.cost_control_enabled ? 1 : 0
 

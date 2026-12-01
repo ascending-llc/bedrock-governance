@@ -11,6 +11,13 @@ Parameters:
     Type: CommaDelimitedList
     Description: Comma-separated IAM principal ARNs allowed to assume the deploy role (for example a management execution role and a CI role). A single ARN also works.
 
+  ResourceNamePrefix:
+    Type: String
+    Default: bedrock-governance
+    AllowedPattern: '^[a-zA-Z0-9_-]{1,36}$'
+    ConstraintDescription: 1-36 letters, digits, hyphens or underscores (IAM role and Lambda function name limits).
+    Description: Must equal resource_name_prefix in the child tfvars. Names the cost enforcer role and scopes its permissions to that deployment's log group and block policy.
+
 Resources:
   ChildDeployRole:
     Type: AWS::IAM::Role
@@ -23,6 +30,97 @@ Resources:
             Action: sts:AssumeRole
             Principal:
               AWS: !Ref TrustedPrincipalArn
+
+  # Execution role for the cost limit enforcer Lambda. Created here, through CloudFormation, so the
+  # Terraform deploy role needs no IAM role write permissions (and no SCP exemption for them).
+  CostEnforcerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${ResourceNamePrefix}-bedrock-cost-limit-enforcer
+      Description: Execution role for the Bedrock governance cost limit enforcer Lambda.
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRole
+            Principal:
+              Service: lambda.amazonaws.com
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: cost-limit-enforcer
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: WriteLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:/aws/lambda/${ResourceNamePrefix}-bedrock-cost-limit-enforcer:*
+              - Sid: ReadBedrockTokenMetrics
+                Effect: Allow
+                Action: cloudwatch:GetMetricData
+                Resource: '*'
+              - Sid: PublishCostMetrics
+                Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: BedrockGovernance
+              # Read-only: v2.0.0 estimates cost and alerts but cannot block. Blocking will move to a
+              # fixed tag-based deny (the enforcer will only tag profiles), so this role is never given
+              # permission to write IAM policy content.
+              - Sid: ReadCostLimitBlockPolicy
+                Effect: Allow
+                Action:
+                  - iam:GetPolicy
+                  - iam:GetPolicyVersion
+                  - iam:ListPolicyVersions
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${ResourceNamePrefix}-bedrock-cost-limit-block
+      Tags:
+        - Key: Project
+          Value: bedrock-governance
+        - Key: ManagedBy
+          Value: CloudFormation
+        - Key: DeploymentMode
+          Value: child
+
+  # Permissions boundary for dedicated, Bedrock-only IAM Identity Center permission sets (defense in
+  # depth). With it on the permission set, no attached policy, including the cost-limit block policy,
+  # can grant more than Bedrock inference in this account. It caps everything the set can do, so never
+  # put it on a broad permission set. Created here so the deploy role and the enforcer role have no
+  # permissions on it.
+  UserPermissionsBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub ${ResourceNamePrefix}-bedrock-user-boundary
+      Description: Permissions boundary for Bedrock users. Caps permission sets at Bedrock inference in this account.
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: InvokeModelsInThisAccount
+            Effect: Allow
+            Action:
+              - bedrock:InvokeModel
+              - bedrock:InvokeModelWithResponseStream
+            Resource:
+              - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:application-inference-profile/*
+              - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*
+              - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:project/*
+              - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/*
+          - Sid: ReadInferenceProfiles
+            Effect: Allow
+            Action: bedrock:GetInferenceProfile
+            Resource:
+              - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:application-inference-profile/*
+              - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*
+          - Sid: ListInferenceProfiles
+            Effect: Allow
+            Action: bedrock:ListInferenceProfiles
+            Resource: '*'
 
   ChildDeploymentPolicy:
     Type: AWS::IAM::Policy
@@ -174,23 +272,15 @@ Resources:
             Action: logs:DescribeLogGroups
             Resource: '*'
 
-          - Sid: CostEnforcerRole
+          # The deploy role can only hand the bootstrap-created enforcer role to Lambda. It has no
+          # iam:CreateRole, PutRolePolicy, UpdateAssumeRolePolicy or AttachRolePolicy.
+          - Sid: PassCostEnforcerRole
             Effect: Allow
-            Action:
-              - iam:CreateRole
-              - iam:DeleteRole
-              - iam:GetRole
-              - iam:PassRole
-              - iam:UpdateAssumeRolePolicy
-              - iam:PutRolePolicy
-              - iam:GetRolePolicy
-              - iam:DeleteRolePolicy
-              - iam:ListRolePolicies
-              - iam:ListAttachedRolePolicies
-              - iam:ListInstanceProfilesForRole
-              - iam:TagRole
-              - iam:UntagRole
-            Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/*-bedrock-cost-*
+            Action: iam:PassRole
+            Resource: !GetAtt CostEnforcerRole.Arn
+            Condition:
+              StringEquals:
+                iam:PassedToService: lambda.amazonaws.com
 
           - Sid: CostLimitBlockPolicy
             Effect: Allow
@@ -200,25 +290,20 @@ Resources:
               - iam:GetPolicy
               - iam:GetPolicyVersion
               - iam:ListPolicyVersions
-              - iam:CreatePolicyVersion
-              - iam:DeletePolicyVersion
               - iam:ListEntitiesForPolicy
               - iam:TagPolicy
               - iam:UntagPolicy
             Resource: !Sub arn:aws:iam::${AWS::AccountId}:policy/*-bedrock-cost-limit-block
 
-          # Only needed when cost_limit_block_policy_role_names is set.
-          - Sid: CostLimitBlockPolicyAttach
-            Effect: Allow
-            Action:
-              - iam:AttachRolePolicy
-              - iam:DetachRolePolicy
-            Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/*
-            Condition:
-              ArnLike:
-                iam:PolicyARN: !Sub arn:aws:iam::${AWS::AccountId}:policy/*-bedrock-cost-limit-block
-
 Outputs:
   ChildDeployRoleArn:
     Description: IAM role ARN to set as deploy_role_arn for child deployments.
     Value: !GetAtt ChildDeployRole.Arn
+
+  CostEnforcerRoleArn:
+    Description: IAM role ARN to set as cost_enforcer_role_arn for child deployments that set pricing.
+    Value: !GetAtt CostEnforcerRole.Arn
+
+  UserPermissionsBoundaryName:
+    Description: Customer managed policy name (path /) to set as the PermissionsBoundary of every permission set that references the cost-limit block policy.
+    Value: !Sub ${ResourceNamePrefix}-bedrock-user-boundary

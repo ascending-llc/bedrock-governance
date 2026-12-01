@@ -1,10 +1,12 @@
-"""Estimate per-AIP daily Bedrock spend and block profiles that exceed their daily limit.
+"""Estimate per-AIP daily Bedrock spend and report profiles that exceed their daily limit.
 
 Runs on a schedule. Each run:
   1. Reads today's (UTC) token metrics for every configured application inference profile.
   2. Converts tokens to an estimated USD cost with the configured per-million-token prices.
   3. Publishes EstimatedDailyCostUSD (and CostLimitBlocked) custom metrics, which drive the alert alarms.
-  4. Reconciles a customer-managed IAM deny policy so exactly the over-limit profiles are denied.
+  4. With enforce=true, reconciles a customer-managed IAM deny policy so exactly the over-limit profiles
+     are denied. Not available in v2.0.0: the bootstrap enforcer role is read-only on that policy, so
+     enforce must stay false (blocking moves to a fixed tag-based deny in a later release).
 
 The block is stateless: it is recomputed from today's usage on every run, so profiles unblock
 automatically after the UTC day rolls over or after the limit is raised.

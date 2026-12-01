@@ -30,7 +30,7 @@ See [examples/existing-terraform](../../examples/existing-terraform) for a compl
 
 - Terraform `>= 1.9.0`; providers `hashicorp/aws ~> 5.99` and `hashicorp/archive ~> 2.4`.
 - The module declares no provider configuration. Pass the caller's `aws` provider (or an alias via `providers = { aws = ... }`) for the right account.
-- Child mode needs a deploy role with Bedrock, CloudTrail, S3, CloudWatch, SNS, Lambda, EventBridge, Logs and scoped IAM permissions. [`bootstrap/child_bootstrap.yaml`](../../bootstrap/child_bootstrap.yaml) creates one.
+- Child mode needs a deploy role with Bedrock, CloudTrail, S3, CloudWatch, SNS, Lambda, EventBridge, Logs and scoped IAM policy permissions. [`bootstrap/child_bootstrap.yaml`](../../bootstrap/child_bootstrap.yaml) creates one, plus the cost enforcer's execution role. The deploy role cannot create or change IAM roles; it can only pass that one role to Lambda.
 - Management mode needs Organizations policy permissions (`CreatePolicy`, `AttachPolicy` and related) and, for tag activation, Cost Explorer permissions (`ce:ListCostAllocationTags`, `ce:UpdateCostAllocationTagsStatus`).
 
 ## Inputs
@@ -45,9 +45,9 @@ Required: `resource_name_prefix`, `deployment_mode`, `scp_target_ids` (use `[]` 
 | `enable_bedrock_mantle_data_events` | child | `false` | Also record `bedrock-mantle` project events (Codex). |
 | `approved_codex_inference_profile_arns`, `approved_codex_project_arns` | child | `[]` | Included in the generated Identity Center policy. |
 | `cost_alert_threshold_percent` | child | `80` | Alert percentage of each daily limit. |
-| `enforce_daily_cost_limits` | child | `true` | `false` reports limit breaches without blocking. |
+| `enforce_daily_cost_limits` | child | `false` | Keep `false` in v2.0.0: limit breaches are reported only; blocking is not available. |
 | `cost_check_interval_minutes` | child | `5` | Cost enforcer schedule. |
-| `cost_limit_block_policy_role_names` | child | `[]` | Roles that receive the cost-limit block policy. |
+| `cost_enforcer_role_arn` | child | none | `CostEnforcerRoleArn` from the child bootstrap. Required when any profile sets `pricing`. |
 | `scp_target_ids` | management | none | Account or OU IDs the SCP attaches to. |
 | `enforce_approved_application_inference_profiles` | management | `false` | Strict mode: allow only the profile ARNs below. |
 | `approved_application_inference_profile_arns` | management | `[]` | Exact profile ARNs, normally the child module's `inference_profile_arns`. |
