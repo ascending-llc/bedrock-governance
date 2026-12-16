@@ -96,8 +96,8 @@ plan role itself, not through `deploy_role_arn`, so give that role read-only sta
 The CI plan role's own permissions are the real boundary for PR plans: plan-time code (for example
 a `data "external"` source) runs with its credentials. Give it nothing beyond the state access
 above, `sts:AssumeRole` on the reader role, and the read-only permissions of any state it plans
-without a reader role (for example `organizations:Describe*` and `organizations:List*` for the
-management state).
+without a reader role (for example `organizations:Describe*`, `organizations:List*` and
+`ce:ListCostAllocationTags` for the management state).
 
 ### Organizational Unit (OU) — CloudFormation StackSets
 
