@@ -81,6 +81,24 @@ read what the child state refreshes: no S3 object reads, no writes, no `iam:Pass
 made with the reader role; plan again with the deploy role before applying. Leave
 `ReaderTrustedPrincipalArn` empty (the default) and the stack creates no reader role.
 
+The reader role covers only what the AWS provider does. The S3 backend authenticates with the CI
+plan role itself, not through `deploy_role_arn`, so give that role read-only state access:
+
+- State: `s3:GetObject` (and `s3:ListBucket` on the bucket) for the state keys the PR job plans,
+  for example `bedrock-governance/child.tfstate`. Add the management key only if CI also plans the
+  management state on pull requests. No `s3:PutObject` or `s3:DeleteObject`: a plan never writes
+  state, and code from a PR branch that could write it could set up the next apply, run as the
+  deploy role, to destroy or recreate resources.
+- Lock: run the PR plan with `terraform plan -lock=false` and give no lock table access.
+  If you keep locking, `dynamodb:GetItem`, `PutItem` and `DeleteItem` on the lock table are
+  acceptable: the worst case is a held lock.
+
+The CI plan role's own permissions are the real boundary for PR plans: plan-time code (for example
+a `data "external"` source) runs with its credentials. Give it nothing beyond the state access
+above, `sts:AssumeRole` on the reader role, and the read-only permissions of any state it plans
+without a reader role (for example `organizations:Describe*` and `organizations:List*` for the
+management state).
+
 ### Organizational Unit (OU) — CloudFormation StackSets
 
 For deployments across many accounts, use a SERVICE_MANAGED StackSet from the management account. This deploys `BedrockGovernanceDeployer` to every account in the OU in one operation, and automatically deploys to any account added to the OU in the future.
@@ -106,6 +124,7 @@ aws cloudformation create-stack-set \
   --parameters \
     ParameterKey=TrustedPrincipalArn,ParameterValue='<MANAGEMENT_IAM_ROLE_ARN>' \
     ParameterKey=ResourceNamePrefix,ParameterValue=<RESOURCE_NAME_PREFIX> \
+    ParameterKey=ReaderTrustedPrincipalArn,ParameterValue='<CI_PLAN_ROLE_ARN>' \
   --region us-east-1
 ```
 
@@ -127,6 +146,12 @@ aws cloudformation list-stack-instances \
 ```
 
 Use the `ChildDeployRoleArn` output from each stack instance when populating `child.tfvars` per account.
+If you set `ReaderTrustedPrincipalArn` (optional, as for a single account), also note each instance's
+`ChildReaderRoleArn` for the CI plan configuration (the name is fixed, so it is
+`arn:aws:iam::<ACCOUNT_ID>:role/BedrockGovernanceReader`). To skip the reader role, leave out the
+`ReaderTrustedPrincipalArn` line.
+A StackSet applies one `ReaderTrustedPrincipalArn` to every account in the OU, so the same CI plan
+role can assume the reader role in all of them, just as one `ResourceNamePrefix` applies to all.
 
 ## Step 3 — Populate config files
 
