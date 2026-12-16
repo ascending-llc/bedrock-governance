@@ -18,6 +18,19 @@ Parameters:
     ConstraintDescription: 1-36 letters, digits, hyphens or underscores (IAM role and Lambda function name limits).
     Description: Must equal resource_name_prefix in the child tfvars. Names the cost enforcer role and scopes its permissions to that deployment's log group and block policy.
 
+  ReaderRoleName:
+    Type: String
+    Default: BedrockGovernanceReader
+    Description: Name of the read-only role that Terraform plans assume instead of the deploy role.
+
+  ReaderTrustedPrincipalArn:
+    Type: CommaDelimitedList
+    Default: ''
+    Description: Comma-separated IAM principal ARNs allowed to assume the read-only reader role (for example a CI plan role that runs on pull requests). Leave empty to skip creating the reader role. Do not also list these principals in TrustedPrincipalArn.
+
+Conditions:
+  CreateReaderRole: !Not [!Equals [!Join ['', !Ref ReaderTrustedPrincipalArn], '']]
+
 Resources:
   ChildDeployRole:
     Type: AWS::IAM::Role
@@ -295,6 +308,140 @@ Resources:
               - iam:UntagPolicy
             Resource: !Sub arn:aws:iam::${AWS::AccountId}:policy/*-bedrock-cost-limit-block
 
+  # Read-only role for `terraform plan` (for example CI plans on pull requests). Pull request
+  # workflows run code from the PR branch, so a role they can assume must not be able to change
+  # anything. This role can only read the resources the child state refreshes. It has no S3 object
+  # read (s3:GetBucket* matches bucket configuration only, never s3:GetObject*), no IAM writes and no
+  # iam:PassRole. Saved plans made with this role cannot be applied: apply with the deploy role.
+  ChildReaderRole:
+    Type: AWS::IAM::Role
+    Condition: CreateReaderRole
+    Properties:
+      RoleName: !Ref ReaderRoleName
+      Description: Read-only role for Bedrock governance Terraform plans. Cannot change resources.
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRole
+            Principal:
+              AWS: !Ref ReaderTrustedPrincipalArn
+      Policies:
+        - PolicyName: BedrockGovernanceChildRead
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadCallerContext
+                Effect: Allow
+                Action:
+                  - sts:GetCallerIdentity
+                  - ec2:DescribeRegions
+                Resource: '*'
+
+              # aws_bedrock_inference_profile
+              - Sid: ReadInferenceProfiles
+                Effect: Allow
+                Action:
+                  - bedrock:GetInferenceProfile
+                  - bedrock:ListInferenceProfiles
+                  - bedrock:ListTagsForResource
+                Resource: '*'
+
+              # aws_cloudwatch_metric_alarm (anomaly, cost alert, cost limit, enforcer heartbeat and errors)
+              - Sid: ReadAlarms
+                Effect: Allow
+                Action:
+                  - cloudwatch:DescribeAlarms
+                  - cloudwatch:ListTagsForResource
+                Resource: '*'
+
+              # aws_sns_topic, aws_sns_topic_subscription (module topic and any wrapper topic)
+              - Sid: ReadNotifications
+                Effect: Allow
+                Action:
+                  - sns:GetTopicAttributes
+                  - sns:ListTagsForResource
+                  - sns:GetSubscriptionAttributes
+                  - sns:ListSubscriptionsByTopic
+                Resource: '*'
+
+              # aws_cloudtrail
+              - Sid: ReadTrail
+                Effect: Allow
+                Action:
+                  - cloudtrail:DescribeTrails
+                  - cloudtrail:GetTrail
+                  - cloudtrail:GetTrailStatus
+                  - cloudtrail:GetEventSelectors
+                  - cloudtrail:GetInsightSelectors
+                  - cloudtrail:ListTags
+                Resource: '*'
+
+              # aws_s3_bucket and its versioning, public access block, encryption, lifecycle and policy.
+              # Bucket configuration only, and only this deployment's audit bucket.
+              - Sid: ReadAuditBucketConfiguration
+                Effect: Allow
+                Action:
+                  - s3:ListBucket
+                  - s3:GetBucket*
+                  - s3:GetAccelerateConfiguration
+                  - s3:GetLifecycleConfiguration
+                  - s3:GetReplicationConfiguration
+                  - s3:GetEncryptionConfiguration
+                Resource: !Sub arn:${AWS::Partition}:s3:::${ResourceNamePrefix}-bedrock-audit-${AWS::AccountId}-*
+
+              # aws_lambda_function, aws_lambda_permission
+              - Sid: ReadCostEnforcerLambda
+                Effect: Allow
+                Action:
+                  - lambda:GetFunction
+                  - lambda:GetFunctionConfiguration
+                  - lambda:GetFunctionCodeSigningConfig
+                  - lambda:GetRuntimeManagementConfig
+                  - lambda:GetPolicy
+                  - lambda:ListVersionsByFunction
+                  - lambda:ListTags
+                Resource: !Sub arn:${AWS::Partition}:lambda:*:${AWS::AccountId}:function:${ResourceNamePrefix}-bedrock-cost-*
+
+              # aws_cloudwatch_event_rule, aws_cloudwatch_event_target
+              - Sid: ReadCostEnforcerSchedule
+                Effect: Allow
+                Action:
+                  - events:DescribeRule
+                  - events:ListTargetsByRule
+                  - events:ListTagsForResource
+                Resource: !Sub arn:${AWS::Partition}:events:*:${AWS::AccountId}:rule/${ResourceNamePrefix}-bedrock-cost-*
+
+              # aws_cloudwatch_log_group
+              - Sid: ReadCostEnforcerLogGroup
+                Effect: Allow
+                Action:
+                  - logs:ListTagsForResource
+                  - logs:ListTagsLogGroup
+                Resource: !Sub arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:/aws/lambda/${ResourceNamePrefix}-bedrock-cost-*
+
+              - Sid: DescribeLogGroups
+                Effect: Allow
+                Action: logs:DescribeLogGroups
+                Resource: '*'
+
+              # aws_iam_policy (cost-limit block policy)
+              - Sid: ReadCostLimitBlockPolicy
+                Effect: Allow
+                Action:
+                  - iam:GetPolicy
+                  - iam:GetPolicyVersion
+                  - iam:ListPolicyVersions
+                  - iam:ListPolicyTags
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${ResourceNamePrefix}-bedrock-cost-limit-block
+      Tags:
+        - Key: Project
+          Value: bedrock-governance
+        - Key: ManagedBy
+          Value: CloudFormation
+        - Key: DeploymentMode
+          Value: child
+
 Outputs:
   ChildDeployRoleArn:
     Description: IAM role ARN to set as deploy_role_arn for child deployments.
@@ -307,3 +454,8 @@ Outputs:
   UserPermissionsBoundaryName:
     Description: Customer managed policy name (path /) to set as the PermissionsBoundary of every permission set that references the cost-limit block policy.
     Value: !Sub ${ResourceNamePrefix}-bedrock-user-boundary
+
+  ChildReaderRoleArn:
+    Condition: CreateReaderRole
+    Description: Read-only IAM role ARN for Terraform plans (pass as deploy_role_arn when planning only; never apply a plan made with it).
+    Value: !GetAtt ChildReaderRole.Arn
