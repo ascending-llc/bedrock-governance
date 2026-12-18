@@ -176,7 +176,7 @@ variable "require_alarm_notification" {
 }
 
 variable "notify_on_ok" {
-  description = "Also notify the alarm target when an alarm returns to OK. Off by default so a fresh deployment and recovering alarms send no email; turn it on to receive \"all clear\" messages."
+  description = "Also notify the alarm target when an alarm returns to OK. Off by default so a fresh deployment and recovering alarms send no email; turn it on to receive \"all clear\" messages, or if the target feeds an incident tool (PagerDuty, Opsgenie, AWS Chatbot) that resolves incidents on OK."
   type        = bool
   default     = false
 }
@@ -293,7 +293,7 @@ variable "cost_alert_threshold_percent" {
 }
 
 variable "enforce_daily_cost_limits" {
-  description = "Keep false (default) in v2.0.0: the limit is only reported (CostLimitBlocked metric and limit alarm). Blocking is not available in v2.0.0; the enforcer role cannot write the block policy, so true makes the enforcer fail with AccessDenied once a profile is over its limit."
+  description = "Keep false (default): the limit is only reported (CostLimitBlocked metric and limit alarm). Blocking is not yet available (as of v2.1.0); the enforcer role cannot write the block policy, so true makes the enforcer fail with AccessDenied once a profile is over its limit."
   type        = bool
   default     = false
 }

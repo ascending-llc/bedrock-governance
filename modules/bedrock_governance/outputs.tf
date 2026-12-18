@@ -47,6 +47,15 @@ output "anomaly_alarm_settings" {
   }
 }
 
+output "cost_enforcer_heartbeat_settings" {
+  description = "Heartbeat alarm period and how long after the enforcer's last run a stop is reported. Null when no profile sets pricing."
+  value = local.cost_control_enabled ? {
+    period_seconds       = aws_cloudwatch_metric_alarm.cost_enforcer_heartbeat[0].period
+    evaluation_periods   = aws_cloudwatch_metric_alarm.cost_enforcer_heartbeat[0].evaluation_periods
+    notify_after_minutes = local.cost_heartbeat_notify_minutes
+  } : null
+}
+
 output "alarm_notification_settings" {
   description = "Notification actions and missing-data treatment for every alarm the module creates, keyed by alarm name."
   value = {
@@ -116,12 +125,12 @@ output "audit_log_expiration_days" {
 }
 
 output "cost_limit_block_policy_arn" {
-  description = "ARN of the managed policy that denies invoking profiles over their daily limit (blocking is not active in v2.0.0; see README). Null when no profile sets daily_cost_limit_usd."
+  description = "ARN of the managed policy that denies invoking profiles over their daily limit (blocking is not yet available, as of v2.1.0; see README). Null when no profile sets daily_cost_limit_usd."
   value       = try(aws_iam_policy.cost_limit_block[0].arn, null)
 }
 
 output "cost_limit_block_policy_name" {
-  description = "Name of the cost-limit block policy. Once blocking is available (not in v2.0.0), reference it (path /) as a customer managed policy in dedicated, Bedrock-only permission sets."
+  description = "Name of the cost-limit block policy. Once blocking is available (not yet, as of v2.1.0), reference it (path /) as a customer managed policy in dedicated, Bedrock-only permission sets."
   value       = try(aws_iam_policy.cost_limit_block[0].name, null)
 }
 

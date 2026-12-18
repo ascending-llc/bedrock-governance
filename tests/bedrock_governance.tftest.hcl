@@ -1125,3 +1125,90 @@ run "anomaly_alarm_metrics_reject_unknown_metrics" {
 
   expect_failures = [var.anomaly_alarm_metrics]
 }
+
+run "anomaly_band_stddev_rejects_below_range" {
+  command = plan
+
+  variables {
+    region               = "us-east-1"
+    resource_name_prefix = "noise-test"
+    deployment_mode      = "child"
+    anomaly_band_stddev  = 0.5
+  }
+
+  expect_failures = [var.anomaly_band_stddev]
+}
+
+run "anomaly_band_stddev_rejects_above_range" {
+  command = plan
+
+  variables {
+    region               = "us-east-1"
+    resource_name_prefix = "noise-test"
+    deployment_mode      = "child"
+    anomaly_band_stddev  = 11
+  }
+
+  expect_failures = [var.anomaly_band_stddev]
+}
+
+# The heartbeat period follows the schedule; a stop is reported about 3 periods after the last run
+# (CloudWatch's evaluation range for a 1-period alarm with missing data left as missing).
+run "heartbeat_period_follows_schedule_default" {
+  command = apply
+
+  variables {
+    region                 = "us-east-1"
+    resource_name_prefix   = "noise-test"
+    deployment_mode        = "child"
+    cost_enforcer_role_arn = "arn:aws:iam::123456789012:role/noise-test-bedrock-cost-limit-enforcer"
+    model_sources = [
+      { name = "sonnet", model_id = "us.anthropic.claude-sonnet-5-5", pricing = { input_per_million = 3, output_per_million = 15 } }
+    ]
+  }
+
+  assert {
+    condition     = output.cost_enforcer_heartbeat_settings == { period_seconds = 300, evaluation_periods = 1, notify_after_minutes = 15 }
+    error_message = "At the default 5-minute interval the heartbeat must use a 5-minute period and report a stop after 15 minutes."
+  }
+}
+
+run "heartbeat_period_follows_schedule_15_minutes" {
+  command = apply
+
+  variables {
+    region                      = "us-east-1"
+    resource_name_prefix        = "noise-test"
+    deployment_mode             = "child"
+    cost_check_interval_minutes = 15
+    cost_enforcer_role_arn      = "arn:aws:iam::123456789012:role/noise-test-bedrock-cost-limit-enforcer"
+    model_sources = [
+      { name = "sonnet", model_id = "us.anthropic.claude-sonnet-5-5", pricing = { input_per_million = 3, output_per_million = 15 } }
+    ]
+  }
+
+  assert {
+    condition     = output.cost_enforcer_heartbeat_settings == { period_seconds = 900, evaluation_periods = 1, notify_after_minutes = 45 }
+    error_message = "At a 15-minute interval the heartbeat must use a 15-minute period and report a stop after 45 minutes."
+  }
+}
+
+run "heartbeat_period_has_a_5_minute_floor" {
+  command = apply
+
+  variables {
+    region                      = "us-east-1"
+    resource_name_prefix        = "noise-test"
+    deployment_mode             = "child"
+    cost_check_interval_minutes = 1
+    cost_enforcer_role_arn      = "arn:aws:iam::123456789012:role/noise-test-bedrock-cost-limit-enforcer"
+    model_sources = [
+      { name = "sonnet", model_id = "us.anthropic.claude-sonnet-5-5", pricing = { input_per_million = 3, output_per_million = 15 } }
+    ]
+  }
+
+  assert {
+    condition     = output.cost_enforcer_heartbeat_settings.period_seconds == 300
+    error_message = "The heartbeat period must not go below 5 minutes."
+  }
+}

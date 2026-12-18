@@ -83,7 +83,7 @@ Resources:
                 Condition:
                   StringEquals:
                     cloudwatch:namespace: BedrockGovernance
-              # Read-only: v2.0.0 estimates cost and alerts but cannot block. Blocking will move to a
+              # Read-only: the enforcer estimates cost and alerts but cannot block (as of v2.1.0). Blocking will move to a
               # fixed tag-based deny (the enforcer will only tag profiles), so this role is never given
               # permission to write IAM policy content.
               - Sid: ReadCostLimitBlockPolicy
