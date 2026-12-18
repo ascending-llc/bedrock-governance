@@ -58,6 +58,21 @@ output "inference_profile_tags" {
   value       = module.bedrock_governance.inference_profile_tags
 }
 
+output "anomaly_alarm_settings" {
+  description = "Anomaly band expression and evaluation settings for each anomaly alarm."
+  value       = module.bedrock_governance.anomaly_alarm_settings
+}
+
+output "cost_enforcer_heartbeat_settings" {
+  description = "Heartbeat alarm period and how long after the enforcer's last run a stop is reported."
+  value       = module.bedrock_governance.cost_enforcer_heartbeat_settings
+}
+
+output "alarm_notification_settings" {
+  description = "Notification actions and missing-data treatment for every alarm, keyed by alarm name."
+  value       = module.bedrock_governance.alarm_notification_settings
+}
+
 output "anomaly_alarm_tags" {
   description = "Tags applied to each CloudWatch anomaly alarm."
   value       = module.bedrock_governance.anomaly_alarm_tags
@@ -84,12 +99,12 @@ output "audit_log_expiration_days" {
 }
 
 output "cost_limit_block_policy_arn" {
-  description = "ARN of the managed policy that denies invoking profiles over their daily limit (blocking is not active in v2.0.0; see README). Null when no profile sets daily_cost_limit_usd."
+  description = "ARN of the managed policy that denies invoking profiles over their daily limit (blocking is not yet available, as of v2.1.0; see README). Null when no profile sets daily_cost_limit_usd."
   value       = module.bedrock_governance.cost_limit_block_policy_arn
 }
 
 output "cost_limit_block_policy_name" {
-  description = "Name of the cost-limit block policy. Once blocking is available (not in v2.0.0), reference it (path /) as a customer managed policy in dedicated, Bedrock-only permission sets."
+  description = "Name of the cost-limit block policy. Once blocking is available (not yet, as of v2.1.0), reference it (path /) as a customer managed policy in dedicated, Bedrock-only permission sets."
   value       = module.bedrock_governance.cost_limit_block_policy_name
 }
 

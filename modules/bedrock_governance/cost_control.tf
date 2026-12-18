@@ -23,6 +23,13 @@ locals {
   # Alarm period must cover at least one enforcer run so the custom metric always has a datapoint.
   cost_alarm_period = max(300, var.cost_check_interval_minutes * 60)
 
+  # The heartbeat uses the same period. With missing data left as missing, CloudWatch moves a 1-period
+  # alarm to INSUFFICIENT_DATA only once every datapoint in its evaluation range is missing, and that
+  # range is 3 periods (measured on Dec 18, 2026 at 5, 15, 30 and 60 minute periods and assumed the same
+  # for periods in between; AWS does not document the number; see docs/alarm-timing.md). So a stop is reported about 3 periods after the last successful run, and one
+  # missed run never notifies because the range always holds at least 3 scheduled runs.
+  cost_heartbeat_notify_minutes = 3 * local.cost_alarm_period / 60
+
   cost_block_placeholder_policy = {
     Version = "2012-10-17"
     Statement = [
@@ -30,7 +37,7 @@ locals {
         Sid    = "NoProfilesBlocked"
         Effect = "Deny"
         Action = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
-        # Valid but unmatched placeholder. Blocking is not active in v2.0.0 (see README "Daily cost limits").
+        # Valid but unmatched placeholder. Blocking is not yet available (see README "Daily cost limits").
         Resource = ["arn:${data.aws_partition.current.partition}:bedrock:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:application-inference-profile/none-blocked"]
       }
     ]
@@ -169,8 +176,8 @@ resource "aws_cloudwatch_metric_alarm" "cost_alert" {
   threshold           = each.value
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "missing"
-  alarm_actions       = local.anomaly_notification_topic_arn != null ? [local.anomaly_notification_topic_arn] : []
-  ok_actions          = local.anomaly_notification_topic_arn != null ? [local.anomaly_notification_topic_arn] : []
+  alarm_actions       = local.alarm_notification_actions
+  ok_actions          = local.alarm_ok_actions
 
   tags = merge(local.common_tags, { Model = local.cost_models[each.key].name }, local.cost_models[each.key].team != null ? { Team = local.cost_models[each.key].team } : {})
 }
@@ -193,30 +200,41 @@ resource "aws_cloudwatch_metric_alarm" "cost_limit" {
   threshold           = 1
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "missing"
-  alarm_actions       = local.anomaly_notification_topic_arn != null ? [local.anomaly_notification_topic_arn] : []
-  ok_actions          = local.anomaly_notification_topic_arn != null ? [local.anomaly_notification_topic_arn] : []
+  alarm_actions       = local.alarm_notification_actions
+  ok_actions          = local.alarm_ok_actions
 
   tags = merge(local.common_tags, { Model = each.value.name }, each.value.team != null ? { Team = each.value.team } : {})
 }
 
-# Fires when the enforcer has not run for two schedule intervals (rule disabled, target or permission
-# missing, function deleted). The errors alarm cannot see this: no invocations means no Errors data.
+# Reports when the enforcer has stopped running (rule disabled, target or permission missing, function
+# deleted), about 3 periods after its last run (see cost_heartbeat_notify_minutes). The errors alarm cannot
+# see this: no invocations means no Errors data.
+#
+# Lambda publishes no Invocations datapoint when nothing runs, so a stopped enforcer shows up as missing
+# data. Missing data is left as missing (not "breaching") and the notification goes on the transition to
+# INSUFFICIENT_DATA. A new alarm starts in INSUFFICIENT_DATA and moves to OK on the first run, so a fresh
+# deployment sends no false "not running" email; a later stop moves it OK -> INSUFFICIENT_DATA and notifies.
+# Blind spot: if the enforcer never runs at all after a fresh deploy, the alarm stays in INSUFFICIENT_DATA
+# and never notifies, so confirm it reaches OK after deploying (DEPLOYMENT.md, checklist H11).
+# alarm_actions stay as a backstop in case a zero-valued Invocations datapoint is ever published.
 resource "aws_cloudwatch_metric_alarm" "cost_enforcer_heartbeat" {
   count = local.cost_control_enabled ? 1 : 0
 
   alarm_name          = "${var.resource_name_prefix}-bedrock-cost-limit-enforcer-not-running"
-  alarm_description   = "The Bedrock cost limit enforcer has not run for two schedule intervals; cost metrics and alerts are stale."
+  alarm_description   = "No Bedrock cost limit enforcer run was recorded in the last ${local.cost_heartbeat_notify_minutes} minutes; cost metrics and alerts are stale. A notification in state INSUFFICIENT_DATA means no runs were recorded: check the schedule rule, its target and the function."
   namespace           = "AWS/Lambda"
   metric_name         = "Invocations"
   dimensions          = { FunctionName = aws_lambda_function.cost_enforcer[0].function_name }
   statistic           = "Sum"
-  period              = max(900, var.cost_check_interval_minutes * 60 * 2)
+  period              = local.cost_alarm_period
   evaluation_periods  = 1
   threshold           = 1
   comparison_operator = "LessThanThreshold"
-  treat_missing_data  = "breaching"
-  alarm_actions       = local.anomaly_notification_topic_arn != null ? [local.anomaly_notification_topic_arn] : []
-  ok_actions          = local.anomaly_notification_topic_arn != null ? [local.anomaly_notification_topic_arn] : []
+  treat_missing_data  = "missing"
+  alarm_actions       = local.alarm_notification_actions
+  ok_actions          = local.alarm_ok_actions
+  # The stopped-enforcer notification: see the comment above.
+  insufficient_data_actions = local.alarm_notification_actions
 
   tags = local.common_tags
 }
@@ -236,8 +254,8 @@ resource "aws_cloudwatch_metric_alarm" "cost_enforcer_errors" {
   threshold           = 1
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
-  alarm_actions       = local.anomaly_notification_topic_arn != null ? [local.anomaly_notification_topic_arn] : []
-  ok_actions          = local.anomaly_notification_topic_arn != null ? [local.anomaly_notification_topic_arn] : []
+  alarm_actions       = local.alarm_notification_actions
+  ok_actions          = local.alarm_ok_actions
 
   tags = local.common_tags
 }

@@ -6,6 +6,10 @@ module "bedrock_governance" {
   alarm_email                                     = var.alarm_email
   alarm_sns_topic_arn                             = var.alarm_sns_topic_arn
   require_alarm_notification                      = var.require_alarm_notification
+  notify_on_ok                                    = var.notify_on_ok
+  anomaly_alarm_metrics                           = var.anomaly_alarm_metrics
+  anomaly_band_stddev                             = var.anomaly_band_stddev
+  anomaly_datapoints_to_alarm                     = var.anomaly_datapoints_to_alarm
   scp_target_ids                                  = var.scp_target_ids
   approved_application_inference_profile_arns     = var.approved_application_inference_profile_arns
   enforce_approved_application_inference_profiles = var.enforce_approved_application_inference_profiles

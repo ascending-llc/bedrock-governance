@@ -41,11 +41,15 @@ Required: `resource_name_prefix`, `deployment_mode`, `scp_target_ids` (use `[]` 
 |---|---|---|---|
 | `model_sources` | child | `[]` | One entry per profile: `name`, `model_id`, optional `team`, optional `pricing`, `daily_cost_limit_usd`, `daily_cost_alert_usd`. Cost features need `pricing`. |
 | `alarm_email` / `alarm_sns_topic_arn` | child | `null` | At most one anomaly and cost alarm target. |
+| `notify_on_ok` | child | `false` | Also notify when an alarm returns to OK. Off by default, so a fresh deployment and recovering alarms send no email (v2.1.0). Set `true` if the target feeds an incident tool that auto-resolves on OK. |
+| `anomaly_alarm_metrics` | child | `["InputTokenCount", "OutputTokenCount"]` | Token metrics that get an anomaly alarm per profile. `[]` creates none and leaves alerting to the cost alarms. For Claude Code, cache tokens are most of the cost, so input tokens are a weak signal. |
+| `anomaly_band_stddev` | child | `3` | Anomaly band width in standard deviations. Was a fixed `2` before v2.1.0. |
+| `anomaly_datapoints_to_alarm` | child | `2` | Hourly periods out of 3 that must be above the band before the anomaly alarm fires. `3` is quieter but notifies about an hour later. |
 | `audit_log_retention_days` | child | `30` | CloudTrail log retention, minimum 30. |
 | `enable_bedrock_mantle_data_events` | child | `false` | Also record `bedrock-mantle` project events (Codex). |
 | `approved_codex_inference_profile_arns`, `approved_codex_project_arns` | child | `[]` | Included in the generated Identity Center policy. |
 | `cost_alert_threshold_percent` | child | `80` | Alert percentage of each daily limit. |
-| `enforce_daily_cost_limits` | child | `false` | Keep `false` in v2.0.0: limit breaches are reported only; blocking is not available. |
+| `enforce_daily_cost_limits` | child | `false` | Keep `false`: limit breaches are reported only; blocking is not yet available (as of v2.1.0). |
 | `cost_check_interval_minutes` | child | `5` | Cost enforcer schedule. |
 | `cost_enforcer_role_arn` | child | none | `CostEnforcerRoleArn` from the child bootstrap. Required when any profile sets `pricing`. |
 | `scp_target_ids` | management | none | Account or OU IDs the SCP attaches to. |

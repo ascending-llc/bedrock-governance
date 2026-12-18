@@ -94,6 +94,11 @@ locals {
 
   anomaly_notification_topic_arn = var.alarm_email != null ? try(aws_sns_topic.anomaly_alerts[0].arn, null) : var.alarm_sns_topic_arn
 
+  # Shared by every alarm. OK notifications are opt-in (notify_on_ok): without them a fresh deployment,
+  # where every alarm moves from INSUFFICIENT_DATA to OK, sends no email.
+  alarm_notification_actions = local.anomaly_notification_topic_arn != null ? [local.anomaly_notification_topic_arn] : []
+  alarm_ok_actions           = var.notify_on_ok ? local.alarm_notification_actions : []
+
   identity_center_bedrock_inference_policy_json = local.is_child ? jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -144,7 +149,8 @@ locals {
     if length(var.break_glass_principal_arns) > 0
   }
 
-  anomaly_alarm_entries = merge([
+  # Keys are unchanged from earlier releases, so the default (both metrics) plans no alarm creates or destroys.
+  anomaly_alarm_entries = { for key, entry in merge([
     for key, model in local.child_models : {
       "${key}__InputTokenCount" = {
         profile_name = model.name
@@ -159,7 +165,7 @@ locals {
         team         = model.team
       }
     }
-  ]...)
+  ]...) : key => entry if contains(var.anomaly_alarm_metrics, entry.metric_name) }
 }
 
 resource "aws_bedrock_inference_profile" "this" {
@@ -205,15 +211,15 @@ resource "aws_cloudwatch_metric_alarm" "bedrock_anomaly" {
   alarm_description   = "${each.value.metric_name} anomaly for AIP ${each.value.profile_name}"
   comparison_operator = "GreaterThanUpperThreshold"
   evaluation_periods  = 3
-  datapoints_to_alarm = 2
+  datapoints_to_alarm = var.anomaly_datapoints_to_alarm
   treat_missing_data  = "notBreaching"
   threshold_metric_id = "ad1"
-  alarm_actions       = local.anomaly_notification_topic_arn != null ? [local.anomaly_notification_topic_arn] : []
-  ok_actions          = local.anomaly_notification_topic_arn != null ? [local.anomaly_notification_topic_arn] : []
+  alarm_actions       = local.alarm_notification_actions
+  ok_actions          = local.alarm_ok_actions
 
   metric_query {
     id          = "ad1"
-    expression  = "ANOMALY_DETECTION_BAND(m1, 2)"
+    expression  = "ANOMALY_DETECTION_BAND(m1, ${var.anomaly_band_stddev})"
     period      = 3600
     return_data = true
   }

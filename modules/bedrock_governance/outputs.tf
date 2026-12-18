@@ -36,6 +36,44 @@ output "anomaly_alarm_actions" {
   value       = { for key, alarm in aws_cloudwatch_metric_alarm.bedrock_anomaly : key => alarm.alarm_actions }
 }
 
+output "anomaly_alarm_settings" {
+  description = "Anomaly band expression and evaluation settings for each anomaly alarm."
+  value = {
+    for key, alarm in aws_cloudwatch_metric_alarm.bedrock_anomaly : key => {
+      band_expression     = one([for q in alarm.metric_query : q.expression if q.id == "ad1"])
+      evaluation_periods  = alarm.evaluation_periods
+      datapoints_to_alarm = alarm.datapoints_to_alarm
+    }
+  }
+}
+
+output "cost_enforcer_heartbeat_settings" {
+  description = "Heartbeat alarm period and how long after the enforcer's last run a stop is reported. Null when no profile sets pricing."
+  value = local.cost_control_enabled ? {
+    period_seconds       = aws_cloudwatch_metric_alarm.cost_enforcer_heartbeat[0].period
+    evaluation_periods   = aws_cloudwatch_metric_alarm.cost_enforcer_heartbeat[0].evaluation_periods
+    notify_after_minutes = local.cost_heartbeat_notify_minutes
+  } : null
+}
+
+output "alarm_notification_settings" {
+  description = "Notification actions and missing-data treatment for every alarm the module creates, keyed by alarm name."
+  value = {
+    for alarm in concat(
+      values(aws_cloudwatch_metric_alarm.bedrock_anomaly),
+      values(aws_cloudwatch_metric_alarm.cost_alert),
+      values(aws_cloudwatch_metric_alarm.cost_limit),
+      aws_cloudwatch_metric_alarm.cost_enforcer_heartbeat,
+      aws_cloudwatch_metric_alarm.cost_enforcer_errors,
+      ) : alarm.alarm_name => {
+      alarm_actions             = sort(coalesce(alarm.alarm_actions, toset([])))
+      ok_actions                = sort(coalesce(alarm.ok_actions, toset([])))
+      insufficient_data_actions = sort(coalesce(alarm.insufficient_data_actions, toset([])))
+      treat_missing_data        = alarm.treat_missing_data
+    }
+  }
+}
+
 output "scp_policy_id" {
   description = "Organizations SCP ID for management deployments."
   value       = try(aws_organizations_policy.bedrock_approved_models[0].id, null)
@@ -87,12 +125,12 @@ output "audit_log_expiration_days" {
 }
 
 output "cost_limit_block_policy_arn" {
-  description = "ARN of the managed policy that denies invoking profiles over their daily limit (blocking is not active in v2.0.0; see README). Null when no profile sets daily_cost_limit_usd."
+  description = "ARN of the managed policy that denies invoking profiles over their daily limit (blocking is not yet available, as of v2.1.0; see README). Null when no profile sets daily_cost_limit_usd."
   value       = try(aws_iam_policy.cost_limit_block[0].arn, null)
 }
 
 output "cost_limit_block_policy_name" {
-  description = "Name of the cost-limit block policy. Once blocking is available (not in v2.0.0), reference it (path /) as a customer managed policy in dedicated, Bedrock-only permission sets."
+  description = "Name of the cost-limit block policy. Once blocking is available (not yet, as of v2.1.0), reference it (path /) as a customer managed policy in dedicated, Bedrock-only permission sets."
   value       = try(aws_iam_policy.cost_limit_block[0].name, null)
 }
 

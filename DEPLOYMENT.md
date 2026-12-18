@@ -199,11 +199,13 @@ tracked, then `daily_cost_alert_usd` and/or `daily_cost_limit_usd`. See
    EventBridge, Logs and IAM policy permissions it needs. Set
    `cost_enforcer_role_arn` in the child tfvars to the stack's
    `CostEnforcerRoleArn` output.
-2. Apply the child state with `enforce_daily_cost_limits = false`. In v2.0.0
-   the enforcer estimates and alerts only; it cannot block (see "Daily cost
+2. Apply the child state with `enforce_daily_cost_limits = false`. The enforcer
+   estimates and alerts only (as of v2.1.0); it cannot block (see "Daily cost
    limits" in the README). Confirm the `...-enforcer-not-running` alarm goes to OK
-   after the first runs.
-3. Attach the block policy, only once blocking is available (not in v2.0.0).
+   after the first runs. From v2.1.0 the first deploy sends no alarm email: alarms
+   start in `INSUFFICIENT_DATA`, move to OK silently (unless `notify_on_ok = true`),
+   and the heartbeat no longer fires before the first run.
+3. Attach the block policy, only once blocking is available (not yet, as of v2.1.0).
    Use dedicated, Bedrock-only permission sets: first set the bootstrap's
    `UserPermissionsBoundaryName` policy as the permission set's permissions
    boundary, then add `terraform output -raw cost_limit_block_policy_name` as a

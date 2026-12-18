@@ -43,6 +43,46 @@ variable "require_alarm_notification" {
   }
 }
 
+variable "notify_on_ok" {
+  description = "Also notify the alarm target when an alarm returns to OK. Off by default."
+  type        = bool
+  default     = false
+}
+
+variable "anomaly_alarm_metrics" {
+  description = "Token metrics that get a CloudWatch anomaly alarm per profile: any of InputTokenCount and OutputTokenCount. Use [] to create no anomaly alarms and rely on the cost alarms."
+  type        = set(string)
+  default     = ["InputTokenCount", "OutputTokenCount"]
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for m in var.anomaly_alarm_metrics : contains(["InputTokenCount", "OutputTokenCount"], m)])
+    error_message = "anomaly_alarm_metrics may contain only InputTokenCount and OutputTokenCount."
+  }
+}
+
+variable "anomaly_band_stddev" {
+  description = "Width of the anomaly detection band in standard deviations."
+  type        = number
+  default     = 3
+
+  validation {
+    condition     = var.anomaly_band_stddev >= 1 && var.anomaly_band_stddev <= 10
+    error_message = "anomaly_band_stddev must be between 1 and 10."
+  }
+}
+
+variable "anomaly_datapoints_to_alarm" {
+  description = "How many of the last 3 hourly periods must be above the anomaly band before the alarm fires."
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = contains([1, 2, 3], var.anomaly_datapoints_to_alarm)
+    error_message = "anomaly_datapoints_to_alarm must be 1, 2 or 3."
+  }
+}
+
 variable "break_glass_principal_arns" {
   description = "IAM principal ARN patterns exempted from the Bedrock SCP deny statements (documented administrative / break-glass paths). Management mode only; empty means no exemption."
   type        = list(string)
@@ -243,7 +283,7 @@ variable "cost_alert_threshold_percent" {
 }
 
 variable "enforce_daily_cost_limits" {
-  description = "Keep false (default) in v2.0.0: the limit is only reported (CostLimitBlocked metric and limit alarm). Blocking is not available in v2.0.0; the enforcer role cannot write the block policy, so true makes the enforcer fail with AccessDenied once a profile is over its limit."
+  description = "Keep false (default): the limit is only reported (CostLimitBlocked metric and limit alarm). Blocking is not yet available (as of v2.1.0); the enforcer role cannot write the block policy, so true makes the enforcer fail with AccessDenied once a profile is over its limit."
   type        = bool
   default     = false
 }
