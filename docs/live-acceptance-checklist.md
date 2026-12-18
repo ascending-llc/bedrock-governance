@@ -67,12 +67,12 @@ Metrics can lag a few minutes after traffic. Run A4 first.
 | # | Check | Command | Expected | Pass/Fail | Evidence |
 | --- | --- | --- | --- | --- | --- |
 | C1 | Six alarms exist (input + output x 3 models) | `aws cloudwatch describe-alarms --alarm-name-prefix $PREFIX- --query 'MetricAlarms[].[AlarmName,StateValue,ComparisonOperator,ThresholdMetricId]' --output table` | Six alarms, `GreaterThanUpperThreshold`, threshold metric `ad1`. State `INSUFFICIENT_DATA` or `OK` is normal while the model trains | | |
-| C2 | Alarms point at the SNS topic for ALARM and OK | `aws cloudwatch describe-alarms --alarm-name-prefix $PREFIX- --query 'MetricAlarms[].[AlarmName,AlarmActions,OKActions]'` | Both lists contain `$TOPIC_ARN` | | |
+| C2 | Alarms point at the SNS topic for ALARM | `aws cloudwatch describe-alarms --alarm-name-prefix $PREFIX- --query 'MetricAlarms[].[AlarmName,AlarmActions,OKActions]'` | `AlarmActions` contains `$TOPIC_ARN`. `OKActions` is empty by default and contains `$TOPIC_ARN` only with `notify_on_ok = true` | | |
 | C3 | **Email subscription is confirmed** | `aws sns list-subscriptions-by-topic --topic-arn $TOPIC_ARN --query 'Subscriptions[].[Endpoint,SubscriptionArn]'` | `SubscriptionArn` is a real ARN, **not** `PendingConfirmation`. If pending, click the link in the confirmation email | | |
 | C4 | **End-to-end delivery test** | `aws cloudwatch set-alarm-state --alarm-name $PREFIX-claude-sonnet-5-5-input-token-anomaly --state-value ALARM --state-reason "acceptance test"` | Alert email arrives at the agreed recipient within a few minutes. Record arrival time | | |
-| C5 | Restore state | `aws cloudwatch set-alarm-state --alarm-name $PREFIX-claude-sonnet-5-5-input-token-anomaly --state-value OK --state-reason "acceptance test complete"` | OK email arrives (confirms `ok_actions`). The alarm self-corrects on its next evaluation regardless | | |
+| C5 | Restore state | `aws cloudwatch set-alarm-state --alarm-name $PREFIX-claude-sonnet-5-5-input-token-anomaly --state-value OK --state-reason "acceptance test complete"` | With `notify_on_ok = true`, an OK email arrives; by default no email is sent. The alarm self-corrects on its next evaluation regardless | | |
 | C6 | Anomaly model exists | `aws cloudwatch describe-anomaly-detectors --namespace AWS/Bedrock` | Detectors for the six metric/dimension pairs (output format may vary for metric-math alarms; the alarm's `ad1` band in the console is also acceptable evidence) | | |
-| C7 | Real anomaly (optional, after training) | Send a burst of calls well above normal usage, then wait for the evaluation window (3 hourly periods, 2 datapoints must breach) | Alarm moves to `ALARM` and email arrives. Not practical on day one; the band needs history to learn | | |
+| C7 | Real anomaly (optional, after training) | Send a burst of calls well above normal usage, then wait for the evaluation window (3 hourly periods; `anomaly_datapoints_to_alarm`, default 2, must be above a band of `anomaly_band_stddev`, default 3) | Alarm moves to `ALARM` and email arrives. Not practical on day one; the band needs history to learn | | |
 
 Note for the customer: if the agreed target is an **existing** SNS topic
 (`alarm_sns_topic_arn`), Terraform does not manage its policy. Confirm the topic
@@ -156,6 +156,8 @@ and `export BLOCK_POLICY=arn:aws:iam::$ACCT:policy/$PREFIX-bedrock-cost-limit-bl
 | H8 | Block lifts | Raise `daily_cost_limit_usd` and apply (or wait past 00:00 UTC); after the next run repeat A4 | Call succeeds; policy reverts to `NoProfilesBlocked`; limit alarm returns to `OK` | | |
 | H9 | Block policy is attached | Permission set (or listed roles) references the policy | Without it H5 will not deny; record where it is attached | | |
 | H10 | Enforcer failures alert | `aws cloudwatch describe-alarms --alarm-names $PREFIX-bedrock-cost-limit-enforcer-errors` | Alarm exists and notifies the SNS target | | |
+| H11 | Heartbeat is quiet on deploy | `aws cloudwatch describe-alarm-history --alarm-name $PREFIX-bedrock-cost-limit-enforcer-not-running --history-item-type StateUpdate --query 'AlarmHistoryItems[].HistorySummary'` after the first runs | Only `INSUFFICIENT_DATA to OK`; no `ALARM`, and no "not running" email after the deploy | | |
+| H12 | Heartbeat reports a stopped enforcer (optional; needs approval) | `aws events disable-rule --name $PREFIX-bedrock-cost-limit-schedule`, poll `aws cloudwatch describe-alarms --alarm-names $PREFIX-bedrock-cost-limit-enforcer-not-running --query 'MetricAlarms[].StateValue'` until it shows `INSUFFICIENT_DATA` (at least one alarm period, `max(15 min, 2 x interval)`, plus about 10 minutes), then `aws events enable-rule --name $PREFIX-bedrock-cost-limit-schedule` | The heartbeat moves `OK to INSUFFICIENT_DATA` and a "not running" email arrives; after re-enabling it returns to OK on the next run | | |
 
 ---
 

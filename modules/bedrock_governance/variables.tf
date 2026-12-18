@@ -175,6 +175,46 @@ variable "require_alarm_notification" {
   }
 }
 
+variable "notify_on_ok" {
+  description = "Also notify the alarm target when an alarm returns to OK. Off by default so a fresh deployment and recovering alarms send no email; turn it on to receive \"all clear\" messages."
+  type        = bool
+  default     = false
+}
+
+variable "anomaly_alarm_metrics" {
+  description = "Token metrics that get a CloudWatch anomaly alarm per profile: any of InputTokenCount and OutputTokenCount. Use [] to create no anomaly alarms and rely on the cost alarms. For Claude Code most cost is cache tokens, so input tokens are a weak signal."
+  type        = set(string)
+  default     = ["InputTokenCount", "OutputTokenCount"]
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for m in var.anomaly_alarm_metrics : contains(["InputTokenCount", "OutputTokenCount"], m)])
+    error_message = "anomaly_alarm_metrics may contain only InputTokenCount and OutputTokenCount."
+  }
+}
+
+variable "anomaly_band_stddev" {
+  description = "Width of the anomaly detection band in standard deviations. Higher values alert only on larger deviations from learned usage."
+  type        = number
+  default     = 3
+
+  validation {
+    condition     = var.anomaly_band_stddev >= 1 && var.anomaly_band_stddev <= 10
+    error_message = "anomaly_band_stddev must be between 1 and 10."
+  }
+}
+
+variable "anomaly_datapoints_to_alarm" {
+  description = "How many of the last 3 hourly periods must be above the anomaly band before the alarm fires. Each extra datapoint delays the first notification by about one hour."
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = contains([1, 2, 3], var.anomaly_datapoints_to_alarm)
+    error_message = "anomaly_datapoints_to_alarm must be 1, 2 or 3."
+  }
+}
+
 variable "cost_allocation_tag_keys" {
   description = "Cost allocation tag keys to activate in the management account. Child resources must carry these tags before activation."
   type        = set(string)

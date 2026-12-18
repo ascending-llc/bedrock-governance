@@ -58,6 +58,16 @@ output "inference_profile_tags" {
   value       = module.bedrock_governance.inference_profile_tags
 }
 
+output "anomaly_alarm_settings" {
+  description = "Anomaly band expression and evaluation settings for each anomaly alarm."
+  value       = module.bedrock_governance.anomaly_alarm_settings
+}
+
+output "alarm_notification_settings" {
+  description = "Notification actions and missing-data treatment for every alarm, keyed by alarm name."
+  value       = module.bedrock_governance.alarm_notification_settings
+}
+
 output "anomaly_alarm_tags" {
   description = "Tags applied to each CloudWatch anomaly alarm."
   value       = module.bedrock_governance.anomaly_alarm_tags

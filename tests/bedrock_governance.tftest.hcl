@@ -912,3 +912,216 @@ run "cost_enforcer_role_arn_must_match_prefix" {
 
   expect_failures = [var.cost_enforcer_role_arn]
 }
+
+# v2.1.0 alert noise: OK notifications are opt-in, the anomaly band is configurable, and the heartbeat
+# notifies on missing data instead of breaching at deploy.
+run "alarms_send_no_ok_notifications_by_default" {
+  command = apply
+
+  variables {
+    region                 = "us-east-1"
+    resource_name_prefix   = "noise-test"
+    deployment_mode        = "child"
+    alarm_sns_topic_arn    = "arn:aws:sns:us-east-1:123456789012:alerts"
+    cost_enforcer_role_arn = "arn:aws:iam::123456789012:role/noise-test-bedrock-cost-limit-enforcer"
+    model_sources = [
+      {
+        name                 = "sonnet"
+        model_id             = "us.anthropic.claude-sonnet-5-5"
+        pricing              = { input_per_million = 3, output_per_million = 15 }
+        daily_cost_limit_usd = 50
+      }
+    ]
+  }
+
+  assert {
+    condition     = length(output.alarm_notification_settings) == 6
+    error_message = "Expected 2 anomaly, 1 cost alert, 1 cost limit, heartbeat and errors alarms."
+  }
+
+  assert {
+    condition     = keys(output.anomaly_alarm_names) == ["sonnet__InputTokenCount", "sonnet__OutputTokenCount"]
+    error_message = "By default both token metrics keep their anomaly alarms, under the same keys as before."
+  }
+
+  assert {
+    condition     = alltrue([for name, alarm in output.alarm_notification_settings : length(alarm.ok_actions) == 0])
+    error_message = "No alarm may notify on OK unless notify_on_ok is true."
+  }
+
+  assert {
+    condition     = alltrue([for name, alarm in output.alarm_notification_settings : alarm.alarm_actions == tolist(["arn:aws:sns:us-east-1:123456789012:alerts"])])
+    error_message = "Every alarm must still notify the target on ALARM."
+  }
+
+  assert {
+    condition     = output.alarm_notification_settings["noise-test-bedrock-cost-limit-enforcer-not-running"].treat_missing_data == "missing"
+    error_message = "The heartbeat must leave missing data as missing so it does not fire before the enforcer's first run."
+  }
+
+  assert {
+    condition     = output.alarm_notification_settings["noise-test-bedrock-cost-limit-enforcer-not-running"].insufficient_data_actions == tolist(["arn:aws:sns:us-east-1:123456789012:alerts"])
+    error_message = "The heartbeat must notify on INSUFFICIENT_DATA: that is how a stopped enforcer is reported."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, alarm in output.alarm_notification_settings : length(alarm.insufficient_data_actions) == 0
+      if name != "noise-test-bedrock-cost-limit-enforcer-not-running"
+    ])
+    error_message = "Only the heartbeat may notify on INSUFFICIENT_DATA."
+  }
+
+  assert {
+    condition = alltrue([
+      for key, alarm in output.anomaly_alarm_settings :
+      alarm.band_expression == "ANOMALY_DETECTION_BAND(m1, 3)" && alarm.evaluation_periods == 3 && alarm.datapoints_to_alarm == 2
+    ])
+    error_message = "Anomaly alarms must default to a 3 standard deviation band, alarming on 2 of 3 hourly periods."
+  }
+}
+
+run "ok_notifications_and_anomaly_band_are_configurable" {
+  command = apply
+
+  variables {
+    region                      = "us-east-1"
+    resource_name_prefix        = "noise-test"
+    deployment_mode             = "child"
+    alarm_sns_topic_arn         = "arn:aws:sns:us-east-1:123456789012:alerts"
+    notify_on_ok                = true
+    anomaly_band_stddev         = 4
+    anomaly_datapoints_to_alarm = 3
+    cost_enforcer_role_arn      = "arn:aws:iam::123456789012:role/noise-test-bedrock-cost-limit-enforcer"
+    model_sources = [
+      {
+        name                 = "sonnet"
+        model_id             = "us.anthropic.claude-sonnet-5-5"
+        pricing              = { input_per_million = 3, output_per_million = 15 }
+        daily_cost_limit_usd = 50
+      }
+    ]
+  }
+
+  assert {
+    condition     = alltrue([for name, alarm in output.alarm_notification_settings : alarm.ok_actions == tolist(["arn:aws:sns:us-east-1:123456789012:alerts"])])
+    error_message = "With notify_on_ok = true every alarm must notify the target on OK."
+  }
+
+  assert {
+    condition = alltrue([
+      for key, alarm in output.anomaly_alarm_settings :
+      alarm.band_expression == "ANOMALY_DETECTION_BAND(m1, 4)" && alarm.datapoints_to_alarm == 3
+    ])
+    error_message = "The anomaly band width and datapoints must come from the variables."
+  }
+}
+
+run "alarms_without_target_have_no_actions" {
+  command = apply
+
+  variables {
+    region                 = "us-east-1"
+    resource_name_prefix   = "noise-test"
+    deployment_mode        = "child"
+    notify_on_ok           = true
+    cost_enforcer_role_arn = "arn:aws:iam::123456789012:role/noise-test-bedrock-cost-limit-enforcer"
+    model_sources = [
+      {
+        name                 = "sonnet"
+        model_id             = "us.anthropic.claude-sonnet-5-5"
+        pricing              = { input_per_million = 3, output_per_million = 15 }
+        daily_cost_limit_usd = 50
+      }
+    ]
+  }
+
+  assert {
+    condition     = length(output.alarm_notification_settings) == 6
+    error_message = "Expected 2 anomaly, 1 cost alert, 1 cost limit, heartbeat and errors alarms."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, alarm in output.alarm_notification_settings :
+      length(alarm.alarm_actions) == 0 && length(alarm.ok_actions) == 0 && length(alarm.insufficient_data_actions) == 0
+    ])
+    error_message = "Without a notification target, no alarm may have actions, even when notify_on_ok is true."
+  }
+}
+
+run "anomaly_datapoints_are_bounded" {
+  command = plan
+
+  variables {
+    region                      = "us-east-1"
+    resource_name_prefix        = "noise-test"
+    deployment_mode             = "child"
+    anomaly_datapoints_to_alarm = 4
+  }
+
+  expect_failures = [var.anomaly_datapoints_to_alarm]
+}
+
+run "anomaly_alarm_metrics_select_which_alarms_exist" {
+  command = apply
+
+  variables {
+    region                 = "us-east-1"
+    resource_name_prefix   = "noise-test"
+    deployment_mode        = "child"
+    alarm_sns_topic_arn    = "arn:aws:sns:us-east-1:123456789012:alerts"
+    anomaly_alarm_metrics  = ["OutputTokenCount"]
+    cost_enforcer_role_arn = "arn:aws:iam::123456789012:role/noise-test-bedrock-cost-limit-enforcer"
+    model_sources = [
+      {
+        name                 = "sonnet"
+        model_id             = "us.anthropic.claude-sonnet-5-5"
+        pricing              = { input_per_million = 3, output_per_million = 15 }
+        daily_cost_limit_usd = 50
+      }
+    ]
+  }
+
+  assert {
+    condition     = keys(output.anomaly_alarm_names) == ["sonnet__OutputTokenCount"]
+    error_message = "Only the selected token metric may get an anomaly alarm, under its existing key."
+  }
+
+  assert {
+    condition     = length(output.alarm_notification_settings) == 5
+    error_message = "Cost, heartbeat and errors alarms must be unaffected by anomaly_alarm_metrics."
+  }
+}
+
+run "anomaly_alarms_can_be_turned_off" {
+  command = plan
+
+  variables {
+    region                = "us-east-1"
+    resource_name_prefix  = "noise-test"
+    deployment_mode       = "child"
+    anomaly_alarm_metrics = []
+    model_sources = [
+      { name = "sonnet", model_id = "us.anthropic.claude-sonnet-5-5" }
+    ]
+  }
+
+  assert {
+    condition     = length(output.anomaly_alarm_names) == 0
+    error_message = "anomaly_alarm_metrics = [] must create no anomaly alarms."
+  }
+}
+
+run "anomaly_alarm_metrics_reject_unknown_metrics" {
+  command = plan
+
+  variables {
+    region                = "us-east-1"
+    resource_name_prefix  = "noise-test"
+    deployment_mode       = "child"
+    anomaly_alarm_metrics = ["CacheWriteInputTokenCount"]
+  }
+
+  expect_failures = [var.anomaly_alarm_metrics]
+}
